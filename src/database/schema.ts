@@ -757,6 +757,39 @@ CREATE TABLE IF NOT EXISTS Recommendations (
 );
 `;
 
+// Backs the "Can't pick?" feedback loop. PickLog: one row each time a game
+// is shown as a pick (plus the mood answers that produced it), later
+// updated with the user's one-tap Feedback ("too_intense", "too_chill" or
+// "picked") — also usable as labeled mood data for future model training.
+// EnergyOffsets: the learned per-game correction applied on top of the
+// keyword energy table (see EnergyService.gameEnergy); positive means the
+// game turned out more intense than the table says.
+export const CREATE_PICK_LOG_TABLE = `
+CREATE TABLE IF NOT EXISTS PickLog (
+    Id TEXT PRIMARY KEY,
+    GameId TEXT NOT NULL,
+    ShownAt TEXT NOT NULL,
+    DeviceId TEXT,
+    EraId TEXT,
+    MoodEnergy TEXT,
+    MoodChips TEXT,
+    MoodNovelty TEXT,
+    EnergyEstimate REAL,
+    Feedback TEXT,
+    FeedbackAt TEXT,
+    FOREIGN KEY (GameId) REFERENCES Games(Id)
+);
+`;
+
+export const CREATE_ENERGY_OFFSETS_TABLE = `
+CREATE TABLE IF NOT EXISTS EnergyOffsets (
+    GameId TEXT PRIMARY KEY,
+    EnergyOffset REAL NOT NULL DEFAULT 0,
+    UpdatedAt TEXT,
+    FOREIGN KEY (GameId) REFERENCES Games(Id)
+);
+`;
+
 /**
  * Confirmed directly (not guessed): 0=Owned, 1=Watched, 2=Borrowed,
  * 3=Subscription. Unlike storefront_id, medium_id has a real, known
@@ -822,4 +855,6 @@ export const ALL_TABLE_STATEMENTS = [
   CREATE_ROADMAP_ENTRIES_TABLE,
   CREATE_FEATURES_TABLE,
   CREATE_RECOMMENDATIONS_TABLE,
+  CREATE_PICK_LOG_TABLE,
+  CREATE_ENERGY_OFFSETS_TABLE,
 ];

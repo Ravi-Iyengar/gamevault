@@ -20,6 +20,7 @@ import {
   buildChips,
   rankPicks,
 } from "../services/EnergyService";
+import { loadEnergyOffsets, logShownPicks, recordFeedback, FeedbackKind } from "../services/PickFeedbackService";
 import { Game } from "../types/game";
 import CoverArt from "../components/CoverArt";
 import { useTheme } from "../theme/ThemeContext";
@@ -53,13 +54,17 @@ export default function CantPick({ onSelectGame }: Props) {
   const [novelty, setNovelty] = useState<NoveltyChoice>("either");
   const [picks, setPicks] = useState<Pick[]>([]);
   const [seen, setSeen] = useState<Set<string>>(new Set());
+  const [offsets, setOffsets] = useState<Map<string, number>>(new Map());
+  const [logIds, setLogIds] = useState<Map<string, string>>(new Map());
+  const [feedbackGiven, setFeedbackGiven] = useState<Record<string, FeedbackKind>>({});
 
   useEffect(() => {
     (async () => {
       try {
-        const [c, g, t] = await Promise.all([getDevicePickerConfig(), loadPickerGames(), getEnergyTable()]);
+        const [c, g, t, o] = await Promise.all([getDevicePickerConfig(), loadPickerGames(), getEnergyTable(), loadEnergyOffsets()]);
         setCfg(c);
         setTable(t);
+        setOffsets(o);
         setGames(g);
       } catch (e) {
         setError(String(e));
@@ -76,11 +81,27 @@ export default function CantPick({ onSelectGame }: Props) {
   const chipOptions = useMemo(() => buildChips(pool), [pool]);
   const handheld = location === "On the move";
 
-  function runPicks(exclude: Set<string>, jitter: number) {
-    const ranked = rankPicks(pool, { energy, chips, novelty }, table, { handheld, exclude, jitter });
+  function runPicks(exclude: Set<string>, jitter: number, overrideNovelty?: NoveltyChoice) {
+    const mood = { energy, chips, novelty: overrideNovelty ?? novelty };
+    const ranked = rankPicks(pool, mood, table, { handheld, exclude, jitter, offsets });
     const top = ranked.slice(0, 3);
     setPicks(top);
+    setFeedbackGiven({});
     setSeen(new Set([...exclude, ...top.map((p) => p.game.id)]));
+    logShownPicks(top, mood, device?.id ?? null, eraId)
+      .then(setLogIds)
+      .catch(() => setLogIds(new Map())); // logging must never block the picks
+  }
+
+  async function giveFeedback(p: Pick, kind: FeedbackKind) {
+    if (feedbackGiven[p.game.id]) return;
+    setFeedbackGiven((f) => ({ ...f, [p.game.id]: kind }));
+    try {
+      const next = await recordFeedback(logIds.get(p.game.id), p.game.id, kind, offsets.get(p.game.id) ?? 0);
+      setOffsets((m) => new Map(m).set(p.game.id, next));
+    } catch {
+      /* best-effort */
+    }
   }
 
   function reroll() {
@@ -296,11 +317,7 @@ export default function CantPick({ onSelectGame }: Props) {
                 style={optionStyle}
                 onClick={() => {
                   setNovelty(key);
-                  // state is applied on next render; rank from the chosen value directly
-                  const ranked = rankPicks(pool, { energy, chips, novelty: key }, table, { handheld });
-                  const top = ranked.slice(0, 3);
-                  setPicks(top);
-                  setSeen(new Set(top.map((p) => p.game.id)));
+                  runPicks(new Set(), 0, key);
                   setStep("results");
                 }}
               >
@@ -320,20 +337,41 @@ export default function CantPick({ onSelectGame }: Props) {
           ) : (
             <div className="mt-4 grid max-w-4xl grid-cols-1 gap-4 sm:grid-cols-3">
               {picks.map((p, i) => (
-                <button
-                  key={p.game.id}
-                  onClick={() => openGame(p.game)}
-                  className="rounded-xl bg-gray-800/60 p-3 text-left ring-1 ring-white/10 transition hover:bg-white/10"
-                >
-                  <div className="aspect-[3/4] overflow-hidden rounded-lg bg-gray-900">
-                    {p.game.coverArtUrl && (
-                      <CoverArt gameId={p.game.id} url={p.game.coverArtUrl} alt={p.game.title} className="h-full w-full object-cover" />
-                    )}
-                  </div>
-                  <p className="mt-2 text-xs" style={{ color: theme.accent }}>#{i + 1}</p>
-                  <p className="text-sm font-semibold text-white">{p.game.title}</p>
-                  <p className="mt-1 text-xs text-gray-400">{p.why.length ? p.why.join(" · ") : "solid all-round match"}</p>
-                </button>
+                <div key={p.game.id} className="rounded-xl bg-gray-800/60 p-3 ring-1 ring-white/10">
+                  <button onClick={() => openGame(p.game)} className="block w-full text-left transition hover:opacity-90">
+                    <div className="aspect-[3/4] overflow-hidden rounded-lg bg-gray-900">
+                      {p.game.coverArtUrl && (
+                        <CoverArt gameId={p.game.id} url={p.game.coverArtUrl} alt={p.game.title} className="h-full w-full object-cover" />
+                      )}
+                    </div>
+                    <p className="mt-2 text-xs" style={{ color: theme.accent }}>#{i + 1}</p>
+                    <p className="text-sm font-semibold text-white">{p.game.title}</p>
+                    <p className="mt-1 text-xs text-gray-400">{p.why.length ? p.why.join(" · ") : "solid all-round match"}</p>
+                  </button>
+                  {feedbackGiven[p.game.id] ? (
+                    <p className="mt-2 text-xs text-gray-500">
+                      {feedbackGiven[p.game.id] === "picked" ? "Have fun!" : "Noted — I'll adjust this one next time."}
+                    </p>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ["too_chill", "Too chill"],
+                          ["too_intense", "Too intense"],
+                          ["picked", "Playing this"],
+                        ] as [FeedbackKind, string][]
+                      ).map(([k, label]) => (
+                        <button
+                          key={k}
+                          onClick={() => giveFeedback(p, k)}
+                          className="rounded-full bg-gray-900 px-2.5 py-1 text-xs text-gray-300 ring-1 ring-white/10 hover:bg-white/10"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           )}

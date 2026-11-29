@@ -245,6 +245,8 @@ export async function deleteGame(db: DbClient, gameId: string): Promise<void> {
     "RoadmapEntries",
     "Features",
     "Recommendations",
+    "PickLog",
+    "EnergyOffsets",
   ];
   for (const table of gameIdKeyedTables) {
     await db.execute(`DELETE FROM ${table} WHERE GameId = ?`, [gameId]);

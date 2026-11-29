@@ -17,6 +17,7 @@ import { getSubscriptionStorefronts, setSubscriptionActive, SubscriptionStorefro
 import { parseGlipDatabase, applyGlipData, GlipImportSummary } from "../importers/GlipImporter";
 import { retrainGlipModels, RetrainProgress, RetrainStage } from "../services/GlipRetrainService";
 import CoverArt from "../components/CoverArt";
+import CantPickSettings from "../components/CantPickSettings";
 import { useTheme } from "../theme/ThemeContext";
 import { APP_THEMES, MANUAL_THEME_OPTIONS } from "../themes/appThemes";
 import { exportPlayniteStatusFile, PlayniteExportResult } from "../services/PlayniteExportService";
@@ -1068,6 +1069,8 @@ export default function Settings() {
           {screenshotsPathSaved ? "Saved!" : "Save Screenshots Folder"}
         </Button>
       </Card>
+
+      <CantPickSettings />
     </div>
   );
 }
