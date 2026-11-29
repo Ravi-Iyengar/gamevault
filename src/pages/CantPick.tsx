@@ -10,6 +10,16 @@ import {
   filterByEra,
   eraCounts,
 } from "../services/DevicePickerService";
+import {
+  EnergyTable,
+  EnergyChoice,
+  NoveltyChoice,
+  Pick,
+  DEFAULT_ENERGY_TABLE,
+  getEnergyTable,
+  buildChips,
+  rankPicks,
+} from "../services/EnergyService";
 import { Game } from "../types/game";
 import CoverArt from "../components/CoverArt";
 import { useTheme } from "../theme/ThemeContext";
@@ -18,13 +28,13 @@ interface Props {
   onSelectGame: (game: Game) => void;
 }
 
-type Step = "where" | "device" | "era" | "pool";
+type Step = "where" | "device" | "era" | "energy" | "genre" | "novelty" | "results";
 
 /**
  * "Can't pick?" — a short wizard that narrows the library to what you
- * can actually play right now. Phase 1: where you are -> which device ->
- * which era, ending in the filtered candidate pool. The mood questions
- * and the three ranked picks plug into the "pool" step in the next phase.
+ * can actually play right now. Where you are -> which device ->
+ * which era, then three mood questions (energy, genre/theme, new vs
+ * familiar) ending in three ranked picks with a reroll.
  */
 export default function CantPick({ onSelectGame }: Props) {
   const { theme } = useTheme();
@@ -37,12 +47,19 @@ export default function CantPick({ onSelectGame }: Props) {
   const [location, setLocation] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceDef | null>(null);
   const [eraId, setEraId] = useState<string | null>(null);
+  const [table, setTable] = useState<EnergyTable>(DEFAULT_ENERGY_TABLE);
+  const [energy, setEnergy] = useState<EnergyChoice>("any");
+  const [chips, setChips] = useState<string[]>([]);
+  const [novelty, setNovelty] = useState<NoveltyChoice>("either");
+  const [picks, setPicks] = useState<Pick[]>([]);
+  const [seen, setSeen] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     (async () => {
       try {
-        const [c, g] = await Promise.all([getDevicePickerConfig(), loadPickerGames()]);
+        const [c, g, t] = await Promise.all([getDevicePickerConfig(), loadPickerGames(), getEnergyTable()]);
         setCfg(c);
+        setTable(t);
         setGames(g);
       } catch (e) {
         setError(String(e));
@@ -55,12 +72,29 @@ export default function CantPick({ onSelectGame }: Props) {
   const deviceGames = useMemo(() => (device ? filterByDevice(games, device) : []), [games, device]);
   const eras = useMemo(() => (cfg ? eraCounts(deviceGames, cfg) : []), [deviceGames, cfg]);
   const pool = useMemo(() => (cfg ? filterByEra(deviceGames, cfg, eraId) : []), [deviceGames, cfg, eraId]);
-  const poolSorted = useMemo(
-    () => [...pool].sort((a, b) => b.desireToPlay - a.desireToPlay || (b.recommendationScore ?? 0) - (a.recommendationScore ?? 0)),
-    [pool]
-  );
+
+  const chipOptions = useMemo(() => buildChips(pool), [pool]);
+  const handheld = location === "On the move";
+
+  function runPicks(exclude: Set<string>, jitter: number) {
+    const ranked = rankPicks(pool, { energy, chips, novelty }, table, { handheld, exclude, jitter });
+    const top = ranked.slice(0, 3);
+    setPicks(top);
+    setSeen(new Set([...exclude, ...top.map((p) => p.game.id)]));
+  }
+
+  function reroll() {
+    // Once everything has been shown, start the cycle again.
+    const exclude = seen.size >= pool.length ? new Set<string>() : seen;
+    runPicks(exclude, 0.4);
+  }
 
   function restart() {
+    setEnergy("any");
+    setChips([]);
+    setNovelty("either");
+    setPicks([]);
+    setSeen(new Set());
     setStep("where");
     setLocation(null);
     setDevice(null);
@@ -168,7 +202,7 @@ export default function CantPick({ onSelectGame }: Props) {
                   style={optionStyle}
                   onClick={() => {
                     setEraId(e.id);
-                    setStep("pool");
+                    setStep("energy");
                   }}
                 >
                   <span className="block text-base font-medium text-white">{e.label}</span>
@@ -181,7 +215,7 @@ export default function CantPick({ onSelectGame }: Props) {
               style={optionStyle}
               onClick={() => {
                 setEraId(null);
-                setStep("pool");
+                setStep("energy");
               }}
             >
               <span className="block text-base font-medium text-white">Any era</span>
@@ -191,25 +225,126 @@ export default function CantPick({ onSelectGame }: Props) {
         </section>
       )}
 
-      {step === "pool" && (
+      {step === "energy" && (
         <section className="mt-6">
-          <h2 className="text-lg font-semibold text-white">{pool.length} candidates</h2>
-          <p className="mt-1 text-sm text-gray-400">
-            Mood questions and three ranked picks are the next step; for now this is the filtered pool, highest desire first.
-          </p>
-          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">
-            {poolSorted.slice(0, 24).map((g) => (
-              <button key={g.id} onClick={() => openGame(g)} className="text-left">
-                <div className="aspect-[3/4] overflow-hidden rounded-lg bg-gray-800 ring-1 ring-white/10">
-                  {g.coverArtUrl && (
-                    <CoverArt gameId={g.id} url={g.coverArtUrl} alt={g.title} className="h-full w-full object-cover" />
-                  )}
-                </div>
-                <p className="mt-1 truncate text-xs text-gray-300">{g.title}</p>
+          <h2 className="text-lg font-semibold text-white">What's your energy like?</h2>
+          <div className="mt-3 grid max-w-3xl grid-cols-1 gap-3 sm:grid-cols-4">
+            {(
+              [
+                ["low", "Wind down", "Calm, low pressure"],
+                ["medium", "Steady", "Engaged, not frantic"],
+                ["high", "Fired up", "Fast, intense"],
+                ["any", "Surprise me", "Skip this one"],
+              ] as [EnergyChoice, string, string][]
+            ).map(([key, label, hint]) => (
+              <button
+                key={key}
+                className={optionClass}
+                style={optionStyle}
+                onClick={() => {
+                  setEnergy(key);
+                  setStep("genre");
+                }}
+              >
+                <span className="block text-base font-medium text-white">{label}</span>
+                <span className="text-xs text-gray-400">{hint}</span>
               </button>
             ))}
           </div>
-          {pool.length === 0 && <p className="mt-4 text-sm text-gray-500">Nothing matches — try another era or device.</p>}
+        </section>
+      )}
+
+      {step === "genre" && (
+        <section className="mt-6">
+          <h2 className="text-lg font-semibold text-white">Any genre or theme in mind?</h2>
+          <p className="mt-1 text-sm text-gray-400">Pick as many as you like, or skip.</p>
+          <div className="mt-3 flex max-w-3xl flex-wrap gap-2">
+            {chipOptions.map((c) => {
+              const on = chips.includes(c.name);
+              return (
+                <button
+                  key={c.name}
+                  onClick={() => setChips(on ? chips.filter((x) => x !== c.name) : [...chips, c.name])}
+                  className="rounded-full px-3 py-1.5 text-sm ring-1 ring-white/10 transition hover:bg-white/10"
+                  style={on ? { backgroundColor: theme.accent, color: "#0b0f19" } : { color: "#d1d5db" }}
+                >
+                  {c.name} <span className="opacity-60">{c.count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button onClick={() => setStep("novelty")} className="mt-4 rounded-lg bg-gray-800 px-4 py-2 text-sm text-white ring-1 ring-white/10 hover:bg-white/10">
+            {chips.length ? "Next" : "Skip"}
+          </button>
+        </section>
+      )}
+
+      {step === "novelty" && (
+        <section className="mt-6">
+          <h2 className="text-lg font-semibold text-white">Something new or familiar?</h2>
+          <div className="mt-3 grid max-w-3xl grid-cols-1 gap-3 sm:grid-cols-3">
+            {(
+              [
+                ["new", "New", "Unplayed backlog"],
+                ["familiar", "Familiar", "Playing, comfort, played before"],
+                ["either", "Either", "No preference"],
+              ] as [NoveltyChoice, string, string][]
+            ).map(([key, label, hint]) => (
+              <button
+                key={key}
+                className={optionClass}
+                style={optionStyle}
+                onClick={() => {
+                  setNovelty(key);
+                  // state is applied on next render; rank from the chosen value directly
+                  const ranked = rankPicks(pool, { energy, chips, novelty: key }, table, { handheld });
+                  const top = ranked.slice(0, 3);
+                  setPicks(top);
+                  setSeen(new Set(top.map((p) => p.game.id)));
+                  setStep("results");
+                }}
+              >
+                <span className="block text-base font-medium text-white">{label}</span>
+                <span className="text-xs text-gray-400">{hint}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {step === "results" && (
+        <section className="mt-6">
+          <h2 className="text-lg font-semibold text-white">Your picks</h2>
+          {picks.length === 0 ? (
+            <p className="mt-2 text-sm text-gray-500">Nothing matches — start over and try another device or era.</p>
+          ) : (
+            <div className="mt-4 grid max-w-4xl grid-cols-1 gap-4 sm:grid-cols-3">
+              {picks.map((p, i) => (
+                <button
+                  key={p.game.id}
+                  onClick={() => openGame(p.game)}
+                  className="rounded-xl bg-gray-800/60 p-3 text-left ring-1 ring-white/10 transition hover:bg-white/10"
+                >
+                  <div className="aspect-[3/4] overflow-hidden rounded-lg bg-gray-900">
+                    {p.game.coverArtUrl && (
+                      <CoverArt gameId={p.game.id} url={p.game.coverArtUrl} alt={p.game.title} className="h-full w-full object-cover" />
+                    )}
+                  </div>
+                  <p className="mt-2 text-xs" style={{ color: theme.accent }}>#{i + 1}</p>
+                  <p className="text-sm font-semibold text-white">{p.game.title}</p>
+                  <p className="mt-1 text-xs text-gray-400">{p.why.length ? p.why.join(" · ") : "solid all-round match"}</p>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="mt-5 flex gap-3">
+            <button onClick={reroll} disabled={pool.length === 0} className="rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-40" style={{ backgroundColor: theme.accent, color: "#0b0f19" }}>
+              Reroll
+            </button>
+            <button onClick={restart} className="rounded-lg bg-gray-800 px-4 py-2 text-sm text-white ring-1 ring-white/10 hover:bg-white/10">
+              Start over
+            </button>
+          </div>
         </section>
       )}
     </div>
