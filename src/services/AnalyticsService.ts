@@ -494,6 +494,68 @@ export interface MostReplayedGame {
   totalHours: number;
 }
 
+export interface ClassicMoment {
+  gameId: string;
+  title: string;
+  coverArtUrl: string | null;
+  rating: number; // best rating across all playthroughs, 0-10 scale
+  totalHours: number;
+  /** Representative date for placing this game on the timeline — the
+   * earliest FinishDate on record, falling back to the earliest
+   * StartDate if nothing ever got marked finished (still true for a
+   * 175+-hour game that's technically still "in progress"). Never null
+   * for a row this function returns — see the SQL's WHERE clause. */
+  date: string;
+}
+
+/**
+ * "Your Classics" — the games that actually mattered, not just
+ * everything you've played. A game qualifies by EITHER a top rating
+ * (8.5, 9, or 10 out of 10 — i.e. >= 8.5) OR a serious time investment
+ * (175+ hours), matching both being valid reasons a game earns a spot
+ * here even if the other measure doesn't apply (a 200h game you never
+ * got around to rating still counts; a 9/10 game you finished in 12h
+ * still counts).
+ *
+ * Dated by earliest finish (or start, if never finished) so the
+ * timeline reads left-to-right as "when this entered your classics",
+ * not by when it happened to be logged.
+ */
+export async function getClassics(): Promise<ClassicMoment[]> {
+  return selectQuery<ClassicMoment>(
+    `
+    SELECT
+      g.Id AS gameId,
+      g.Title AS title,
+      g.CoverArtUrl AS coverArtUrl,
+      agg.BestRating AS rating,
+      agg.TotalHours AS totalHours,
+      COALESCE(agg.EarliestFinish, agg.EarliestStart) AS date
+    FROM Games g
+    JOIN (
+      SELECT
+        GameId,
+        MAX(Rating) AS BestRating,
+        SUM(COALESCE(HoursPlayed, 0)) AS TotalHours,
+        MIN(FinishDate) AS EarliestFinish,
+        MIN(StartDate) AS EarliestStart
+      FROM Playthroughs
+      GROUP BY GameId
+    ) agg ON agg.GameId = g.Id
+    WHERE (
+      (agg.BestRating IS NOT NULL AND agg.BestRating >= 8.5)
+      OR agg.TotalHours >= 175
+    )
+    -- A qualifying game with literally no date at all on any playthrough
+    -- (no StartDate or FinishDate ever logged) can't be placed on a
+    -- timeline, so it's left out here rather than shown at a made-up
+    -- position — same reasoning Time Gallery already uses for undated data.
+    AND COALESCE(agg.EarliestFinish, agg.EarliestStart) IS NOT NULL
+    ORDER BY date ASC
+    `
+  );
+}
+
 /** Ranked by replay count directly from Playthroughs.Replay — needs no
  * IGDB enrichment at all, so unlike most other analytics here this one
  * has real data to show even before you've fetched metadata. */

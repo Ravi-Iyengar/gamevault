@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { getDatabase } from "../database/database";
 import {
   getPlatformsWithOwnership,
-  setPlatformOwned,
+  setPlatformOwnedBulk,
   getUnplayableGames,
   PlatformOwnership,
   UnplayableGame,
+  PlayableViaCompatGame,
 } from "../services/HardwareService";
 import { getSetting, SETTINGS_KEYS, getRomFolders } from "../services/SettingsService";
 import {
@@ -43,6 +44,7 @@ export default function Hardware({ onSelectGame }: Props) {
 
   const [platforms, setPlatforms] = useState<PlatformOwnership[]>([]);
   const [unplayable, setUnplayable] = useState<UnplayableGame[]>([]);
+  const [playableViaCompat, setPlayableViaCompat] = useState<PlayableViaCompatGame[]>([]);
 
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -76,9 +78,10 @@ export default function Hardware({ onSelectGame }: Props) {
       // separately reads Platforms too — running them concurrently
       // risked getUnplayableGames reading a mid-merge state.
       const p = await getPlatformsWithOwnership(db);
-      const u = await getUnplayableGames(db);
+      const { unplayable: u, playableViaCompat: c } = await getUnplayableGames(db);
       setPlatforms(p);
       setUnplayable(u);
+      setPlayableViaCompat(c);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -178,15 +181,20 @@ export default function Hardware({ onSelectGame }: Props) {
     setOverrideQuery("");
   }
 
-  async function handleToggle(platformId: number, owned: boolean) {
+  async function handleToggle(tile: PlatformOwnership, owned: boolean) {
     // Optimistic update — checking a box should feel instant, not wait
     // on a DB round-trip. The unplayable list is refetched after, since
-    // toggling one platform can change which games qualify.
-    setPlatforms((prev) => prev.map((p) => (p.id === platformId ? { ...p, currentlyOwned: owned } : p)));
+    // toggling one platform can change which games qualify. Toggling
+    // writes to every member of tile.memberPlatformIds — a merged family
+    // tile (e.g. Nintendo 3DS absorbing New 3DS/2DS/New 2DS, see
+    // HardwareService's PLATFORM_FAMILIES) represents hardware you either
+    // do or don't have, so all its members flip together.
+    setPlatforms((prev) => prev.map((p) => (p.id === tile.id ? { ...p, currentlyOwned: owned } : p)));
     const db = await getDatabase();
-    await setPlatformOwned(db, platformId, owned);
-    const u = await getUnplayableGames(db);
+    await setPlatformOwnedBulk(db, tile.memberPlatformIds, owned);
+    const { unplayable: u, playableViaCompat: c } = await getUnplayableGames(db);
     setUnplayable(u);
+    setPlayableViaCompat(c);
   }
 
   if (loading) return <p className="text-gray-400">Loading...</p>;
@@ -243,7 +251,7 @@ export default function Hardware({ onSelectGame }: Props) {
               {platforms.map((p) => (
                 <button
                   key={p.id}
-                  onClick={() => handleToggle(p.id, !p.currentlyOwned)}
+                  onClick={() => handleToggle(p, !p.currentlyOwned)}
                   title={p.currentlyOwned ? `${p.name} — click to mark as not currently owned` : `${p.name} — click to mark as owned`}
                   className={
                     "group flex flex-col items-center rounded-t-lg border-b-4 bg-gray-800/60 px-3 pb-3 pt-5 ring-1 transition " +
@@ -271,10 +279,18 @@ export default function Hardware({ onSelectGame }: Props) {
                     }
                   >
                     {p.name}
+                    {p.memberPlatformIds.length > 1 && (
+                      <span className="ml-1 text-[10px] font-normal text-gray-500">+family</span>
+                    )}
                   </p>
                   <p className="text-center text-[11px] text-gray-600">
                     {p.ownedGameCount} game{p.ownedGameCount === 1 ? "" : "s"}
                   </p>
+                  {!p.currentlyOwned && p.playableViaOtherOwned.length > 0 && (
+                    <p className="mt-0.5 text-center text-[10px] text-emerald-500">
+                      playable via {p.playableViaOtherOwned.join(", ")}
+                    </p>
+                  )}
                 </button>
               ))}
             </div>
@@ -313,6 +329,43 @@ export default function Hardware({ onSelectGame }: Props) {
                   </p>
                 </button>
               ))}
+            </div>
+          )}
+
+          {playableViaCompat.length > 0 && (
+            <div className="mt-8">
+              <h2 className="text-sm font-semibold text-gray-300">
+                Playable via backward compatibility
+                <span className="ml-1.5 text-xs font-normal text-gray-500">({playableViaCompat.length})</span>
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-gray-500">
+                These aren't owned on their own listed platform, but the hardware you have marked
+                as owned can run them — e.g. a GameCube game playable on Switch via Nintendo
+                Switch Online + Expansion Pack.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                {playableViaCompat.map((g) => (
+                  <button
+                    key={g.gameId}
+                    onClick={() => onSelectGame({ id: g.gameId, title: g.title })}
+                    className="flex flex-col text-left"
+                  >
+                    <div className="aspect-[3/4] w-full overflow-hidden rounded-lg bg-gray-800 ring-1 ring-white/10 transition hover:ring-emerald-500">
+                      {g.coverArtUrl ? (
+                        <CoverArt gameId={g.gameId} url={g.coverArtUrl} alt={g.title} className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center p-2 text-center text-xs text-gray-500">
+                          {g.title}
+                        </div>
+                      )}
+                    </div>
+                    <p className="mt-1.5 truncate text-sm font-medium text-gray-200">{g.title}</p>
+                    <p className="truncate text-xs text-emerald-400">
+                      {g.platformName} via {g.compatPlatformName}
+                    </p>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

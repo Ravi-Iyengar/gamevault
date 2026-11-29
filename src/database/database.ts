@@ -255,3 +255,28 @@ export async function selectQuery<T = unknown>(query: string, values: unknown[] 
   const database = await getDatabase();
   return database.select<T>(query, values);
 }
+
+/**
+ * Forces WAL-mode SQLite to fold its write-ahead log back into the main
+ * .db file right now, instead of waiting for that to happen naturally
+ * (SQLite normally checkpoints automatically, but only once the WAL file
+ * crosses a size threshold — a modest write, like one series catalog
+ * refresh or one library import, can sit in the WAL file for a while
+ * otherwise). Added specifically for the reported "occasionally doesn't
+ * stay between launches" symptom on library-affecting writes: the data
+ * IS committed and durable either way (WAL is crash-safe on its own),
+ * but if the WAL/SHM sidecar files ever get cleaned up out-of-band
+ * (e.g. by something outside the app, or a non-graceful shutdown on some
+ * platforms/filesystems), anything still sitting in the WAL rather than
+ * the main file is what's at risk of being lost. Checkpointing right
+ * after a significant library write — a catalog refresh, an import
+ * finishing — closes that window. Best-effort: a checkpoint failing
+ * isn't itself data loss, so this never throws.
+ */
+export async function checkpointWal(db: DbClient): Promise<void> {
+  try {
+    await db.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch (e) {
+    console.error("WAL checkpoint failed (non-fatal):", e);
+  }
+}

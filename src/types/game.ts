@@ -12,6 +12,7 @@ export interface Game {
 
   playthroughCount?: number;
   hasFinishedPlaythrough?: boolean;
+  hasMasteredPlaythrough?: boolean;
   latestRating?: number;
   totalHoursPlayed?: number;
   dateAdded?: string;
@@ -31,7 +32,39 @@ export interface Game {
  * (Backloggd's own status string) plus the raw is_backlog/is_playing/
  * is_wishlist flags and playthrough completion evidence.
  *
- * Precedence (revised — see the note below on why):
+ * The StatusRaw -> label mapping below is the user's own confirmed
+ * cross-reference between Backloggd's status strings and the tags they'd
+ * already been using by hand in their Excel sheet for years — i.e. the
+ * Excel-side name is the "real" name for each bucket, and StatusRaw is
+ * just Backloggd's internal spelling of the same idea:
+ *
+ *   Backloggd StatusRaw   Excel tag (label shown in-app)
+ *   -------------------   ------------------------------
+ *   played              -> Played   (no defined ending, still returning
+ *                                     to it depending on mood — e.g. a
+ *                                     live service or sandbox game)
+ *   completed           -> Beat     (or 100% — see below)
+ *   retired             -> Endless  (no defined ending, done with it,
+ *                                     not disliked — e.g. an old sports
+ *                                     title you're not returning to)
+ *   shelved             -> Shelved
+ *   abandoned           -> Dropped
+ *
+ * NOTE — "played" and "retired" were swapped in an earlier version of
+ * this map (played -> Endless, retired -> Retired as its own label).
+ * That was backwards against the user's actual Excel convention: it's
+ * "retired" that means the endless/no-ending-but-done-with-it bucket,
+ * and "played" that's the simple direct tag. Fixed here.
+ *
+ * Mastered isn't its own Backloggd status — Backloggd only exposes it as
+ * a toggle on a Completed entry (Playthroughs.Mastered), never a
+ * separate StatusRaw string. So a "completed" StatusRaw resolves to Beat
+ * by default, then gets upgraded to 100% specifically when the game has
+ * at least one playthrough with Mastered = 1 (passed in as
+ * hasMasteredPlaythrough) — matching the user's own Excel convention
+ * where 100% is a distinct tag from Beat, not a note on it.
+ *
+ * Precedence:
  *
  *   1. is_backlog AND is_playing together -> Unfinished (started while
  *      clearing the backlog, not done yet — distinct from either flag
@@ -39,20 +72,14 @@ export interface Game {
  *   2. is_backlog AND NOT hasFinishedPlaythrough -> Backlog, regardless
  *      of what StatusRaw says (see below)
  *   3. is_playing alone -> Playing
- *   4. Backloggd's own status string, mapped as confirmed:
- *        completed -> Completed
- *        abandoned -> Abandoned
- *        shelved   -> Shelved
- *        retired   -> Retired   (no defined ending, done with it, not
- *                                 disliked — e.g. an old sports title
- *                                 you're not returning to)
- *        played    -> Endless   (no defined ending, still returning to
- *                                 it depending on mood — e.g. a live
- *                                 service or sandbox game)
+ *   4. Backloggd's own status string, mapped per the table above; if it
+ *      resolves to Beat and hasMasteredPlaythrough is true, upgrade to
+ *      100%
  *   5. is_backlog (remaining — e.g. a finished playthrough despite the
  *      flag, but no StatusRaw at all) -> Backlog
  *   6. is_wishlist -> Wishlist
- *   7. hasFinishedPlaythrough (no flags, no StatusRaw) -> Completed
+ *   7. hasFinishedPlaythrough (no flags, no StatusRaw) -> Beat (or 100%
+ *      if hasMasteredPlaythrough)
  *   8. has playthroughs, none finished -> Dropped
  *   9. otherwise -> Unknown
  *
@@ -66,10 +93,10 @@ export interface Game {
  * playthroughs, 32 marked "played" with zero playthroughs at all, 20
  * more marked "played" with playthroughs but none finished, 10 marked
  * "completed" with no playthroughs at all. With the old precedence,
- * every one of those 114 games got swallowed into Completed/Endless
- * instead of ever showing as Backlog — which is exactly the bug
- * reported (Backlog empty, Endless/Completed containing games that were
- * still unplayed, e.g. Nioh and Super Meat Boy). Since none of those
+ * every one of those 114 games got swallowed into Beat/Endless instead
+ * of ever showing as Backlog — which is exactly the bug reported
+ * (Backlog empty, Endless/Beat containing games that were still
+ * unplayed, e.g. Nioh and Super Meat Boy). Since none of those
  * conflicting rows have ANY completion evidence backing the status
  * string, trusting is_backlog over StatusRaw in that specific situation
  * isn't a guess — it's the reading the evidence actually supports. If a
@@ -79,11 +106,11 @@ export interface Game {
  */
 export type GameStatus =
   | "Unfinished"
-  | "Completed"
-  | "Abandoned"
+  | "Beat"
+  | "100%"
   | "Shelved"
-  | "Retired"
   | "Endless"
+  | "Played"
   | "Playing"
   | "Backlog"
   | "Wishlist"
@@ -91,26 +118,32 @@ export type GameStatus =
   | "Unknown";
 
 const STATUS_RAW_MAP: Record<string, GameStatus> = {
-  completed: "Completed",
-  abandoned: "Abandoned",
+  played: "Played",
+  completed: "Beat",
+  retired: "Endless",
   shelved: "Shelved",
-  retired: "Retired",
-  played: "Endless",
+  abandoned: "Dropped",
 };
 
 export function deriveStatus(
-  game: Pick<Game, "isBacklog" | "isPlaying" | "isWishlist" | "statusRaw" | "hasFinishedPlaythrough" | "playthroughCount">
+  game: Pick<
+    Game,
+    "isBacklog" | "isPlaying" | "isWishlist" | "statusRaw" | "hasFinishedPlaythrough" | "hasMasteredPlaythrough" | "playthroughCount"
+  >
 ): GameStatus {
   if (game.isBacklog && game.isPlaying) return "Unfinished";
   if (game.isBacklog && !game.hasFinishedPlaythrough) return "Backlog";
   if (game.isPlaying) return "Playing";
 
   const fromStatusRaw = game.statusRaw ? STATUS_RAW_MAP[game.statusRaw.toLowerCase()] : undefined;
-  if (fromStatusRaw) return fromStatusRaw;
+  if (fromStatusRaw) {
+    if (fromStatusRaw === "Beat" && game.hasMasteredPlaythrough) return "100%";
+    return fromStatusRaw;
+  }
 
   if (game.isBacklog) return "Backlog";
   if (game.isWishlist) return "Wishlist";
-  if (game.hasFinishedPlaythrough) return "Completed";
+  if (game.hasFinishedPlaythrough) return game.hasMasteredPlaythrough ? "100%" : "Beat";
   if ((game.playthroughCount ?? 0) > 0) return "Dropped";
   return "Unknown";
 }

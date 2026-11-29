@@ -77,16 +77,26 @@ function Badge({ label, dotColor }: { label: string; dotColor: string }) {
 
 const STATUS_BADGE_COLORS: Record<string, string> = {
   Playing: "#dc2626",
-  Completed: "#10b981",
-  Abandoned: "#ef4444",
+  Beat: "#10b981",
+  "100%": "#facc15",
+  Dropped: "#ef4444",
   Shelved: "#f59e0b",
-  Retired: "#a855f7",
-  Endless: "#22d3ee",
+  Endless: "#a855f7",
+  Played: "#22d3ee",
   Backlog: "#9ca3af",
   Wishlist: "#ec4899",
-  Dropped: "#f97316",
   Unfinished: "#eab308",
   Unknown: "#6b7280",
+};
+
+// deriveStatus()'s "Unknown" is a real, meaningful bucket (see its doc
+// comment in types/game.ts: no flags, no StatusRaw match, no playthrough
+// evidence at all) — but the bare word "Unknown" reads like something
+// went wrong rather than "there's genuinely nothing to go on yet", which
+// is exactly what got reported as the status badge "just not showing" on
+// some games. Everything else keeps deriveStatus's own label verbatim.
+const STATUS_DISPLAY_LABELS: Record<string, string> = {
+  Unknown: "No status set",
 };
 
 export default function GameDetail({ gameId, gameTitle }: Props) {
@@ -104,6 +114,7 @@ export default function GameDetail({ gameId, gameTitle }: Props) {
     FirstPlayed: string | null;
     LastPlayed: string | null;
     HasFinishedPlaythrough: number;
+    HasMasteredPlaythrough: number;
   } | null>(null);
   const [sessions, setSessions] = useState<PlaySession[]>([]);
   const [selectedSession, setSelectedSession] = useState<PlaySession | null>(null);
@@ -294,16 +305,21 @@ export default function GameDetail({ gameId, gameTitle }: Props) {
   }
 
 
-  const status = meta
-    ? deriveStatus({
-        isBacklog: meta.IsBacklog === 1,
-        isPlaying: meta.IsPlaying === 1,
-        isWishlist: meta.IsWishlist === 1,
-        statusRaw: meta.StatusRaw ?? undefined,
-        hasFinishedPlaythrough: stats?.HasFinishedPlaythrough === 1,
-        playthroughCount: stats?.PlaythroughCount ?? 0,
-      })
-    : null;
+  // Always computed, even if `meta` failed to load (a LEFT JOIN means
+  // UserGames fields can legitimately all be null for a game with no
+  // tracked status yet) — deriveStatus() always returns a real label
+  // (falling back to "Unknown"/"No status set"), so the badge should
+  // always render something rather than silently disappearing, which was
+  // the actual bug being reported ("shows no status on some games").
+  const status = deriveStatus({
+    isBacklog: meta?.IsBacklog === 1,
+    isPlaying: meta?.IsPlaying === 1,
+    isWishlist: meta?.IsWishlist === 1,
+    statusRaw: meta?.StatusRaw ?? undefined,
+    hasFinishedPlaythrough: stats?.HasFinishedPlaythrough === 1,
+    hasMasteredPlaythrough: stats?.HasMasteredPlaythrough === 1,
+    playthroughCount: stats?.PlaythroughCount ?? 0,
+  });
 
   useEffect(() => {
     if (!selectedPlaythrough) {
@@ -348,7 +364,7 @@ export default function GameDetail({ gameId, gameTitle }: Props) {
 
           <div className="mt-3 flex flex-wrap items-center gap-3">
             {stats?.LatestRating != null && <StarRating rating={stats.LatestRating} />}
-            {status && <Badge label={status} dotColor={STATUS_BADGE_COLORS[status] ?? "#6b7280"} />}
+            <Badge label={STATUS_DISPLAY_LABELS[status] ?? status} dotColor={STATUS_BADGE_COLORS[status] ?? "#6b7280"} />
             {meta?.OwnedPlatformName && <Badge label={meta.OwnedPlatformName} dotColor="#dc2626" />}
             {meta?.OwnedStorefrontName && <Badge label={meta.OwnedStorefrontName} dotColor="#22d3ee" />}
             {meta?.Favorite === 1 && <Badge label="★ Favorite" dotColor="#f59e0b" />}

@@ -1,4 +1,4 @@
-import type { DbClient } from "../database/database";
+import { checkpointWal, type DbClient } from "../database/database";
 import { effectiveRating } from "../utils/ratings";
 
 /**
@@ -96,6 +96,17 @@ export interface ImportSummary {
   playthroughs: number;
   sessions: number;
   skipped: number;
+  /** Games that were present in a PAST Backloggd import but aren't in
+   * this one — i.e. you likely deleted them on Backloggd's side. Purely
+   * informational: nothing is deleted automatically. See
+   * findMissingFromBackloggd's doc comment for how this is computed. */
+  missingFromSource: MissingGame[];
+}
+
+export interface MissingGame {
+  gameId: string;
+  title: string;
+  coverArtUrl: string | null;
 }
 
 // --- Helpers ---------------------------------------------------------
@@ -121,7 +132,12 @@ async function ensureLookupRow(db: DbClient, table: string, id: number): Promise
 
 // --- Import functions ---------------------------------------------------
 
-async function importUserGame(db: DbClient, gameId: string, gameLog: RawGameLog | null | undefined): Promise<void> {
+async function importUserGame(
+  db: DbClient,
+  gameId: string,
+  gameLog: RawGameLog | null | undefined,
+  importStartedAt: string
+): Promise<void> {
   const log = gameLog ?? {};
 
   // ON CONFLICT UPDATE gated on IsManuallyEdited = 0 — same reasoning
@@ -156,6 +172,15 @@ async function importUserGame(db: DbClient, gameId: string, gameLog: RawGameLog 
       hoursFromParts(log.total_hours, log.total_minutes),
     ]
   );
+
+  // Unconditional — deliberately NOT gated on IsManuallyEdited like the
+  // upsert above. This records "this game is still present in your
+  // Backloggd export," which has nothing to do with whether its content
+  // was allowed to be overwritten; gating it the same way would mean a
+  // manually-edited-but-still-owned game's stamp goes stale and it gets
+  // wrongly flagged as removed on the next import. See
+  // findMissingFromBackloggd for how this stamp is used.
+  await db.execute(`UPDATE UserGames SET LastSeenInBackloggdImportAt = ? WHERE Id = ?`, [importStartedAt, gameId]);
 }
 
 async function importPlaySession(db: DbClient, playthroughId: string, playDate: RawPlayDate): Promise<void> {
@@ -229,7 +254,11 @@ async function importPlaythrough(db: DbClient, gameId: string, playthrough: RawP
   return sessionCount;
 }
 
-async function importGame(db: DbClient, gameData: RawBackloggdGame): Promise<{ playthroughs: number; sessions: number }> {
+async function importGame(
+  db: DbClient,
+  gameData: RawBackloggdGame,
+  importStartedAt: string
+): Promise<{ playthroughs: number; sessions: number }> {
   const gameId = String(gameData.id);
 
   // Backloggd's own id IS the IGDB id (confirmed against the source spec
@@ -252,7 +281,7 @@ async function importGame(db: DbClient, gameData: RawBackloggdGame): Promise<{ p
     [gameId, Number(gameData.id), gameData.name]
   );
 
-  await importUserGame(db, gameId, gameData.game_log);
+  await importUserGame(db, gameId, gameData.game_log, importStartedAt);
 
   let playthroughCount = 0;
   let sessionCount = 0;
@@ -266,7 +295,29 @@ async function importGame(db: DbClient, gameData: RawBackloggdGame): Promise<{ p
 }
 
 /**
- * Imports a full Backloggd library export. Wraps the whole import in a
+ * Games whose UserGames.LastSeenInBackloggdImportAt is older than this
+ * run's start time — meaning they were present in some earlier Backloggd
+ * import but weren't touched by this one, the signature of "you deleted
+ * this on Backloggd's side since your last export." A game that's never
+ * had this stamp set at all (added manually, or only ever matched via
+ * the spreadsheet importer) is correctly excluded — there's nothing to
+ * compare against for something that was never sourced from here.
+ */
+async function findMissingFromBackloggd(db: DbClient, importStartedAt: string): Promise<MissingGame[]> {
+  const rows = await db.select<{ GameId: string; Title: string; CoverArtUrl: string | null }>(
+    `
+    SELECT ug.GameId AS GameId, g.Title AS Title, g.CoverArtUrl AS CoverArtUrl
+    FROM UserGames ug
+    JOIN Games g ON g.Id = ug.GameId
+    WHERE ug.LastSeenInBackloggdImportAt IS NOT NULL
+      AND ug.LastSeenInBackloggdImportAt < ?
+    ORDER BY g.Title
+    `,
+    [importStartedAt]
+  );
+  return rows.map((r) => ({ gameId: r.GameId, title: r.Title, coverArtUrl: r.CoverArtUrl }));
+}
+
 /**
  * Imports a full Backloggd library export.
  *
@@ -295,7 +346,14 @@ async function importGame(db: DbClient, gameData: RawBackloggdGame): Promise<{ p
  * bad record partway through.
  */
 export async function importLibrary(db: DbClient, games: RawBackloggdGame[]): Promise<ImportSummary> {
-  const summary: ImportSummary = { games: 0, playthroughs: 0, sessions: 0, skipped: 0 };
+  const summary: ImportSummary = { games: 0, playthroughs: 0, sessions: 0, skipped: 0, missingFromSource: [] };
+
+  // Captured once, before any row is touched, so every game processed in
+  // this run gets the exact same stamp — that's what lets
+  // findMissingFromBackloggd tell "seen in this run" (stamp == this
+  // value) apart from "seen in some earlier run, not this one" (stamp <
+  // this value) with a simple comparison.
+  const importStartedAt = new Date().toISOString();
 
   for (const gameData of games) {
     if (gameData.id === undefined || gameData.id === null) {
@@ -304,7 +362,7 @@ export async function importLibrary(db: DbClient, games: RawBackloggdGame[]): Pr
     }
 
     try {
-      const { playthroughs, sessions } = await importGame(db, gameData);
+      const { playthroughs, sessions } = await importGame(db, gameData, importStartedAt);
       summary.games += 1;
       summary.playthroughs += playthroughs;
       summary.sessions += sessions;
@@ -313,6 +371,17 @@ export async function importLibrary(db: DbClient, games: RawBackloggdGame[]): Pr
       console.error(`Failed to import game ${gameData.id} (${gameData.name}):`, error);
     }
   }
+
+  summary.missingFromSource = await findMissingFromBackloggd(db, importStartedAt);
+
+  // See checkpointWal's doc comment in database.ts — flushes the whole
+  // import out of SQLite's WAL and into the main .db file right away,
+  // rather than leaving a large batch of just-imported library data
+  // sitting in the WAL file until SQLite's own checkpoint threshold is
+  // crossed naturally. Addresses the reported "library-related things
+  // don't reliably stay between launches" concern for the single
+  // biggest library-writing operation in the app.
+  await checkpointWal(db);
 
   return summary;
 }

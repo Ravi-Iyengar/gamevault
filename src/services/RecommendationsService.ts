@@ -209,7 +209,13 @@ function rankByRecommendationThenDesire(rows: BacklogRow[], limit: number): Back
 }
 
 /**
- * "Suggested new games" — games with no finished playthrough.
+ * "Suggested new games" — games with no finished playthrough, owned by
+ * the user (i.e. not on the wishlist). Wishlist games are explicitly
+ * excluded here: they're games the user doesn't own yet, so they belong
+ * only in getWishlistSuggestions ("what should I buy next"), not in the
+ * backlog section ("what should I play next from what I already own").
+ * Before this fix, a wishlist game with no finished playthrough (true of
+ * every wishlist game, since they aren't owned) would also show up here.
  */
 export async function getBacklogSuggestions(db: DbClient, limit = 10): Promise<BacklogSuggestion[]> {
   const rows = await db.select<BacklogRow>(`
@@ -229,6 +235,7 @@ export async function getBacklogSuggestions(db: DbClient, limit = 10): Promise<B
       FROM Playthroughs GROUP BY GameId
     ) pt ON pt.GameId = g.Id
     WHERE COALESCE(pt.HasFinished, 0) = 0
+      AND ug.IsWishlist = 0
   `);
 
   return rankByRecommendationThenDesire(rows, limit);

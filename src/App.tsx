@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 
+import { ThemeProvider, useTheme } from "./theme/ThemeContext";
+import RefresherModal from "./components/RefresherModal";
+import { shouldShowRefresher, markRefresherShown, getRefresherItems, RefresherItem } from "./services/RefresherService";
+
 import Dashboard from "./pages/Dashboard";
 import Library from "./pages/Library";
 import Analytics from "./pages/Analytics";
@@ -10,6 +14,8 @@ import TimeGallery from "./pages/TimeGallery";
 import SeriesCompletion from "./pages/SeriesCompletion";
 import Recommendations from "./pages/Recommendations";
 import Hardware from "./pages/Hardware";
+import SeasonCalendar from "./pages/SeasonCalendar";
+import Roadmap from "./pages/Roadmap";
 
 import { initializeDatabase, getDatabase } from "./database/database";
 import { Game } from "./types/game";
@@ -24,9 +30,16 @@ type Page =
   | "timegallery"
   | "series"
   | "recommendations"
-  | "hardware";
+  | "hardware"
+  | "seasons"
+  | "roadmap";
 
-function App() {
+/**
+ * Split from App so useTheme() (which needs to be inside ThemeProvider)
+ * is available here — App itself is now just the provider wrapper below.
+ */
+function AppShell() {
+  const { theme, filter } = useTheme();
   const [page, setPage] = useState<Page>("dashboard");
   const [dbReady, setDbReady] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
@@ -36,6 +49,8 @@ function App() {
 
   const [allGames, setAllGames] = useState<{ id: string; title: string }[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+
+  const [refresherItems, setRefresherItems] = useState<RefresherItem[] | null>(null);
 
   useEffect(() => {
     // NOTE: this used to also auto-import a hardcoded test file
@@ -59,6 +74,21 @@ function App() {
       })
       .catch((error) => setDbError(String(error)));
   }, []);
+
+  useEffect(() => {
+    if (!dbReady) return;
+    shouldShowRefresher()
+      .then((should) => {
+        if (!should) return;
+        return getRefresherItems().then(setRefresherItems);
+      })
+      .catch((e) => console.error("Refresher check failed (non-fatal):", e));
+  }, [dbReady]);
+
+  function dismissRefresher() {
+    setRefresherItems(null);
+    markRefresherShown().catch((e) => console.error("Failed to record Refresher dismissal:", e));
+  }
 
   function handleSelectGame(game: Game) {
     setSelectedGameId(game.id);
@@ -95,7 +125,7 @@ function App() {
         );
 
       case "analytics":
-        return <Analytics />;
+        return <Analytics onSelectGame={handleSelectGame} />;
 
       case "expired":
         return <ExpiredSubscriptions onSelectGame={handleSelectGame} />;
@@ -112,6 +142,12 @@ function App() {
       case "hardware":
         return <Hardware onSelectGame={handleSelectGame} />;
 
+      case "seasons":
+        return <SeasonCalendar onSelectGame={handleSelectGame} />;
+
+      case "roadmap":
+        return <Roadmap onSelectGame={handleSelectGame} />;
+
       case "settings":
         return <Settings />;
 
@@ -121,9 +157,27 @@ function App() {
   };
 
   return (
-    <div className="flex h-screen bg-gray-950 text-white">
-      <aside className="flex w-56 flex-col border-r border-red-900/40 bg-gray-900 p-5">
-        <h1 className="bg-gradient-to-r from-red-500 to-amber-400 bg-clip-text text-xl font-bold tracking-tight text-transparent">
+    // The filter (weekday/weekend + time-of-day, Automatic mode only —
+    // see ThemeContext.tsx) is applied here, at the very root, so it
+    // uniformly tints everything rendered under it, including pages
+    // that were never individually re-themed for Phase 2. transition
+    // softens the shift when the theme/filter actually changes (a
+    // season boundary, a mode toggle in Settings) rather than snapping.
+    <div
+      className="flex h-screen text-white"
+      style={{ filter, backgroundImage: theme.shellGradient, transition: "filter 500ms ease, background-image 400ms ease" }}
+    >
+      <aside
+        className="flex w-56 flex-col border-r p-5"
+        style={{ backgroundColor: theme.shellPanelBg, borderColor: theme.panelBorder, transition: "background-color 400ms ease, border-color 400ms ease" }}
+      >
+        {/* theme.accent (not theme.headingText) deliberately — accent is
+            a punchy mid-tone in every theme and reads fine on this dark
+            shell background in all 5 themes. headingText/mutedText are
+            reserved for the Season Calendar page itself, where Spring/
+            Summer's versions are dark tones meant for a LIGHT backdrop —
+            see AppTheme's doc comment in appThemes.ts. */}
+        <h1 className="text-xl font-bold tracking-tight" style={{ color: theme.accent }}>
           GameVault
         </h1>
 
@@ -169,6 +223,8 @@ function App() {
               ["series", "Series Completion"],
               ["recommendations", "Recommendations"],
               ["hardware", "Hardware"],
+              ["seasons", "Season Calendar"],
+              ["roadmap", "Roadmap"],
               ["expired", "Expired Subscriptions"],
               ["settings", "Settings"],
             ] as [Page, string][]
@@ -178,10 +234,9 @@ function App() {
               onClick={() => setPage(key)}
               className={
                 "rounded-lg px-3 py-2 text-left text-sm font-medium transition " +
-                (page === key
-                  ? "bg-gradient-to-r from-red-600 to-amber-500 text-gray-950 font-semibold"
-                  : "text-gray-400 hover:bg-gray-800 hover:text-gray-200")
+                (page === key ? "font-semibold" : "hover:bg-white/10")
               }
+              style={page === key ? { backgroundColor: theme.accent, color: "#0b0f19" } : { color: "#9ca3af" }}
             >
               {label}
             </button>
@@ -189,9 +244,31 @@ function App() {
         </nav>
       </aside>
 
-      <main className="flex-1 overflow-y-auto p-8">{renderPage()}</main>
+      <main
+        className="flex-1 overflow-y-auto p-8"
+        style={{ backgroundImage: theme.shellGradient, transition: "background-image 400ms ease" }}
+      >
+        {renderPage()}
+      </main>
+
+      {refresherItems && (
+        <RefresherModal
+          items={refresherItems}
+          onClose={dismissRefresher}
+          onGoToSettings={() => {
+            setPage("settings");
+            dismissRefresher();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <ThemeProvider>
+      <AppShell />
+    </ThemeProvider>
+  );
+}

@@ -12,14 +12,14 @@ const STATUS_OPTIONS: (GameStatus | "All")[] = [
   "All",
   "Playing",
   "Unfinished",
-  "Completed",
-  "Abandoned",
+  "Beat",
+  "100%",
+  "Dropped",
   "Shelved",
-  "Retired",
   "Endless",
+  "Played",
   "Backlog",
   "Wishlist",
-  "Dropped",
 ];
 
 type SortKey = "dateAdded" | "title" | "hoursPlayed" | "playthroughCount" | "rating" | "releaseYear";

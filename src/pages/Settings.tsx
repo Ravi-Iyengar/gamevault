@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { getDatabase } from "../database/database";
+import { getDatabase, checkpointWal } from "../database/database";
 import { importLibrary, ImportSummary, RawBackloggdGame } from "../importers/BackloggdJsonImporter";
 import {
   parseSpreadsheet,
   matchSpreadsheetRows,
   applySpreadsheetMatch,
+  findMissingFromSpreadsheet,
   MatchResult,
+  MissingSpreadsheetGame,
 } from "../importers/SpreadsheetImporter";
+import { deleteGame } from "../services/GameService";
 import { getSetting, getIgdbCredentials, setSetting, getRomFolders, setRomFolders, SETTINGS_KEYS } from "../services/SettingsService";
 import { IgdbClient } from "../services/IgdbClient";
 import { enrichGames, enrichPlatformNames, suggestStorefrontLabels, setStorefrontLabel, EnrichmentSummary, StorefrontSuggestion } from "../services/EnrichmentService";
@@ -14,6 +17,9 @@ import { getSubscriptionStorefronts, setSubscriptionActive, SubscriptionStorefro
 import { parseGlipDatabase, applyGlipData, GlipImportSummary } from "../importers/GlipImporter";
 import { retrainGlipModels, RetrainProgress, RetrainStage } from "../services/GlipRetrainService";
 import CoverArt from "../components/CoverArt";
+import { useTheme } from "../theme/ThemeContext";
+import { APP_THEMES, MANUAL_THEME_OPTIONS } from "../themes/appThemes";
+import { exportPlayniteStatusFile, PlayniteExportResult } from "../services/PlayniteExportService";
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -69,6 +75,99 @@ function FileButton({
   );
 }
 
+interface MissingGameRow {
+  gameId: string;
+  title: string;
+  coverArtUrl: string | null;
+}
+
+/**
+ * Shared review UI for both import sources: games that were in a past
+ * import but aren't in the latest one (see findMissingFromBackloggd /
+ * findMissingFromSpreadsheet). Nothing is ever deleted automatically —
+ * this only surfaces the list and lets the user pick which, if any, to
+ * remove from GameVault too. The delete button is a deliberate two-step
+ * confirm (click once to arm, click again to actually delete) since this
+ * is the one genuinely irreversible action reachable from Settings.
+ */
+function MissingGamesReview({
+  sourceLabel,
+  games,
+  onDelete,
+}: {
+  sourceLabel: string;
+  games: MissingGameRow[];
+  onDelete: (gameIds: string[]) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [armed, setArmed] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  if (games.length === 0) return null;
+
+  function toggle(gameId: string) {
+    setArmed(false);
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(gameId)) next.delete(gameId);
+      else next.add(gameId);
+      return next;
+    });
+  }
+
+  async function handleDeleteClick() {
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setDeleting(true);
+    try {
+      await onDelete([...selected]);
+      setSelected(new Set());
+      setArmed(false);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 rounded-lg bg-amber-950/30 p-3 ring-1 ring-amber-500/20">
+      <p className="text-sm font-medium text-amber-300">
+        {games.length} game{games.length === 1 ? "" : "s"} {games.length === 1 ? "was" : "were"} in an earlier{" "}
+        {sourceLabel} import but not this one — looks like {games.length === 1 ? "it's" : "they're"} gone from your
+        source. Nothing's deleted here automatically; pick any you'd like removed from GameVault too.
+      </p>
+      <div className="mt-3 flex flex-col gap-1">
+        {games.map((g) => (
+          <label
+            key={g.gameId}
+            className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-sm hover:bg-black/20"
+          >
+            <input type="checkbox" checked={selected.has(g.gameId)} onChange={() => toggle(g.gameId)} />
+            <div className="h-10 w-7 flex-shrink-0 overflow-hidden rounded bg-gray-800">
+              {g.coverArtUrl && <CoverArt gameId={g.gameId} url={g.coverArtUrl} alt="" className="h-full w-full object-cover" />}
+            </div>
+            <span className="text-gray-200">{g.title}</span>
+          </label>
+        ))}
+      </div>
+      {selected.size > 0 && (
+        <Button
+          onClick={handleDeleteClick}
+          disabled={deleting}
+          className={armed ? "mt-3 !bg-red-600 hover:!bg-red-500" : "mt-3 !bg-gray-700 hover:!bg-gray-600"}
+        >
+          {deleting
+            ? "Deleting..."
+            : armed
+            ? `Click again to permanently delete ${selected.size}`
+            : `Delete ${selected.size} selected from GameVault`}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 /** Cheap heuristic, not a parser — good enough to catch the common
  * "wrong Python interpreter" case (ModuleNotFoundError / ImportError for
  * a package that IS installed, just not in whatever environment
@@ -79,6 +178,12 @@ function looksLikeMissingPackage(stderr: string): boolean {
 }
 
 export default function Settings() {
+  const { mode, manualKey, setMode, setManualKey } = useTheme();
+
+  const [playniteStatus, setPlayniteStatus] = useState<"idle" | "running" | "done" | "error">("idle");
+  const [playniteResult, setPlayniteResult] = useState<PlayniteExportResult | null>(null);
+  const [playniteError, setPlayniteError] = useState<string | null>(null);
+
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [credentialsSaved, setCredentialsSaved] = useState(false);
@@ -86,6 +191,7 @@ export default function Settings() {
   const [importStatus, setImportStatus] = useState<"idle" | "running" | "done" | "error">("idle");
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importMissing, setImportMissing] = useState<MissingGameRow[]>([]);
 
   const [enrichStatus, setEnrichStatus] = useState<"idle" | "running" | "done" | "error">("idle");
   const [enrichSummary, setEnrichSummary] = useState<EnrichmentSummary | null>(null);
@@ -100,6 +206,8 @@ export default function Settings() {
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [sheetResults, setSheetResults] = useState<MatchResult[]>([]);
   const [sheetApplied, setSheetApplied] = useState(0);
+  const [sheetImportStartedAt, setSheetImportStartedAt] = useState<string | null>(null);
+  const [sheetMissing, setSheetMissing] = useState<MissingSpreadsheetGame[]>([]);
   const [allGamesForSearch, setAllGamesForSearch] = useState<{ id: string; title: string; coverArtUrl: string | null }[]>([]);
   const [searchOpenFor, setSearchOpenFor] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -123,6 +231,9 @@ export default function Settings() {
   const [newRomFolder, setNewRomFolder] = useState("");
   const [detectSettingsSaved, setDetectSettingsSaved] = useState(false);
 
+  const [screenshotsFolderPath, setScreenshotsFolderPath] = useState("");
+  const [screenshotsPathSaved, setScreenshotsPathSaved] = useState(false);
+
   useEffect(() => {
     getIgdbCredentials()
       .then((creds) => {
@@ -144,6 +255,9 @@ export default function Settings() {
     getRomFolders()
       .then(setRomFoldersState)
       .catch((e) => console.error("Failed to load saved ROM folders:", e));
+    getSetting(SETTINGS_KEYS.SCREENSHOTS_FOLDER_PATH)
+      .then((path) => path && setScreenshotsFolderPath(path))
+      .catch((e) => console.error("Failed to load saved screenshots folder path:", e));
     loadStorefrontSuggestions().catch((e) => console.error("Failed to load storefront suggestions:", e));
     loadSubscriptions().catch((e) => console.error("Failed to load subscriptions:", e));
   }, []);
@@ -207,6 +321,12 @@ export default function Settings() {
     await setRomFolders(updated);
   }
 
+  async function handleSaveScreenshotsPath() {
+    await setSetting(SETTINGS_KEYS.SCREENSHOTS_FOLDER_PATH, screenshotsFolderPath.trim());
+    setScreenshotsPathSaved(true);
+    setTimeout(() => setScreenshotsPathSaved(false), 2000);
+  }
+
   async function handleRetrain() {
     setRetrainStatus("running");
     setRetrainError(null);
@@ -239,6 +359,19 @@ export default function Settings() {
     setTimeout(() => setCredentialsSaved(false), 2000);
   }
 
+  async function handlePlayniteExport() {
+    setPlayniteStatus("running");
+    setPlayniteError(null);
+    try {
+      const result = await exportPlayniteStatusFile();
+      setPlayniteResult(result);
+      setPlayniteStatus("done");
+    } catch (e) {
+      setPlayniteError(String(e));
+      setPlayniteStatus("error");
+    }
+  }
+
   async function handleImportFile(file: File) {
     setImportStatus("running");
     setImportError(null);
@@ -248,6 +381,7 @@ export default function Settings() {
       const db = await getDatabase();
       const result = await importLibrary(db, games);
       setImportSummary(result);
+      setImportMissing(result.missingFromSource);
       setImportStatus("done");
       loadStorefrontSuggestions();
     } catch (error) {
@@ -270,6 +404,7 @@ export default function Settings() {
       setEnrichSummary(result);
       const platformCount = await enrichPlatformNames(db, client);
       setPlatformsResolved(platformCount);
+      await checkpointWal(db);
       setEnrichStatus("done");
       loadStorefrontSuggestions();
     } catch (error) {
@@ -312,18 +447,34 @@ export default function Settings() {
         existingGames.map((g) => ({ id: g.Id, title: g.Title }))
       );
 
+      // Captured once per run, reused by handleConfirmReviewRow below so
+      // a row confirmed a little later (after working through the
+      // review queue) still counts as "seen in this run" for missing-
+      // game detection, same as the auto-applied rows.
+      const importStartedAt = new Date().toISOString();
+      setSheetImportStartedAt(importStartedAt);
+
       // Auto-apply everything the matcher was confident about.
       let applied = 0;
       for (const result of results) {
         if (result.matchedGameId) {
-          await applySpreadsheetMatch(db, result.matchedGameId, result.row);
+          await applySpreadsheetMatch(db, result.matchedGameId, result.row, importStartedAt);
           applied += 1;
         }
       }
+      await checkpointWal(db);
       setSheetApplied(applied);
       setSheetResults(results.filter((r) => !r.matchedGameId && r.matchedGameTitle));
       setSheetStatus("review");
       loadSubscriptions();
+
+      // Only meaningful once the review queue above is empty (or at
+      // least everything the user intends to confirm has been) — a row
+      // still sitting there hasn't had its chance to keep its game's
+      // stamp current, so this can under-count "still present" games
+      // until the queue clears. Refreshed again after every confirm/skip
+      // below, so it catches up as the queue empties.
+      setSheetMissing(await findMissingFromSpreadsheet(db, importStartedAt));
     } catch (error) {
       setSheetError(String(error));
       setSheetStatus("error");
@@ -331,18 +482,116 @@ export default function Settings() {
   }
 
   async function handleConfirmReviewRow(index: number, gameId: string | null, row: MatchResult["row"]) {
-    if (gameId) {
-      const db = await getDatabase();
-      await applySpreadsheetMatch(db, gameId, row);
+    const db = await getDatabase();
+    if (gameId && sheetImportStartedAt) {
+      await applySpreadsheetMatch(db, gameId, row, sheetImportStartedAt);
       setSheetApplied((n) => n + 1);
       loadSubscriptions();
     }
     setSheetResults((prev) => prev.filter((_, i) => i !== index));
+    if (sheetImportStartedAt) {
+      setSheetMissing(await findMissingFromSpreadsheet(db, sheetImportStartedAt));
+    }
+  }
+
+  async function handleDeleteMissingGames(gameIds: string[]) {
+    const db = await getDatabase();
+    for (const gameId of gameIds) {
+      await deleteGame(db, gameId);
+    }
+    setImportMissing((prev) => prev.filter((g) => !gameIds.includes(g.gameId)));
+    setSheetMissing((prev) => prev.filter((g) => !gameIds.includes(g.gameId)));
   }
 
   return (
     <div className="mx-auto max-w-2xl">
       <h1 className="text-2xl font-bold text-white">Settings</h1>
+
+      <Card title="Appearance">
+        <p className="text-sm text-gray-400">
+          <span className="font-medium text-gray-300">Automatic</span> always shows the current
+          season's theme, with a subtle shift for weekday vs. weekend and the time of day.{" "}
+          <span className="font-medium text-gray-300">Manual</span> freezes the app on exactly one
+          theme — including the original Futuristic look, so it's never lost even while Automatic
+          is your default.
+        </p>
+
+        <div className="mt-4 flex gap-2">
+          <button
+            onClick={() => setMode("automatic")}
+            className={
+              "rounded-lg px-4 py-2 text-sm font-medium ring-1 transition " +
+              (mode === "automatic"
+                ? "bg-amber-500 text-gray-950 ring-amber-400"
+                : "text-gray-300 ring-white/10 hover:bg-gray-800")
+            }
+          >
+            Automatic
+          </button>
+          <button
+            onClick={() => setMode("manual")}
+            className={
+              "rounded-lg px-4 py-2 text-sm font-medium ring-1 transition " +
+              (mode === "manual"
+                ? "bg-amber-500 text-gray-950 ring-amber-400"
+                : "text-gray-300 ring-white/10 hover:bg-gray-800")
+            }
+          >
+            Manual
+          </button>
+        </div>
+
+        {mode === "manual" && (
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {MANUAL_THEME_OPTIONS.map((key) => {
+              const t = APP_THEMES[key];
+              const selected = manualKey === key;
+              return (
+                <button
+                  key={key}
+                  onClick={() => setManualKey(key)}
+                  className={
+                    "flex flex-col items-start gap-2 rounded-xl p-3 text-left ring-2 transition " +
+                    (selected ? "ring-amber-400" : "ring-white/10 hover:ring-white/25")
+                  }
+                  style={{ backgroundImage: t.shellGradient }}
+                >
+                  <span
+                    className="h-6 w-6 rounded-full ring-2 ring-white/30"
+                    style={{ backgroundColor: t.accent }}
+                  />
+                  <span className="text-sm font-semibold" style={{ color: t.accent }}>
+                    {t.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      <Card title="Playnite Sync">
+        <p className="text-sm text-gray-400">
+          One-way, GameVault → Playnite: exports every owned (non-wishlist) game's status —
+          Played, Beat, 100%, Endless, Shelved, Dropped, Backlog, Playing, Unfinished — as a JSON
+          file. A companion Playnite extension (see the <span className="text-amber-400">playnite-extension</span>{" "}
+          folder alongside this app) reads that file and writes matching statuses into Playnite's
+          own Completion Status field, matched by game title. Install instructions are in that
+          folder's README. This doesn't touch anything inside Playnite by itself — you run the
+          sync from Playnite's own menu after installing the extension.
+        </p>
+        <Button onClick={handlePlayniteExport} disabled={playniteStatus === "running"} className="mt-4">
+          {playniteStatus === "running" ? "Exporting..." : "Export status for Playnite"}
+        </Button>
+        {playniteStatus === "done" && playniteResult && (
+          <p className="mt-3 text-sm text-gray-300">
+            Exported {playniteResult.entries.length} games to{" "}
+            <span className="break-all text-amber-400">{playniteResult.path}</span>. In Playnite,
+            run "Sync status from GameVault..." from the extension's menu item to apply it.
+          </p>
+        )}
+        {playniteStatus === "error" && <p className="mt-3 text-sm text-red-400">{playniteError}</p>}
+      </Card>
 
       <Card title="IGDB Credentials">
         <p className="text-sm text-gray-400">
@@ -389,6 +638,7 @@ export default function Settings() {
         {importStatus === "error" && (
           <p className="mt-3 text-sm text-red-400">Import failed: {importError}</p>
         )}
+        <MissingGamesReview sourceLabel="Backloggd" games={importMissing} onDelete={handleDeleteMissingGames} />
       </Card>
 
       <Card title="Fetch Metadata &amp; Cover Art">
@@ -546,6 +796,7 @@ export default function Settings() {
         {sheetStatus === "review" && sheetResults.length === 0 && (
           <p className="mt-3 text-sm text-gray-500">No rows need review.</p>
         )}
+        <MissingGamesReview sourceLabel="spreadsheet" games={sheetMissing} onDelete={handleDeleteMissingGames} />
       </Card>
 
       <Card title="Unknown Platform/Storefront Codes">
@@ -795,6 +1046,27 @@ export default function Settings() {
             <Button onClick={handleAddRomFolder}>Add Folder</Button>
           </div>
         </div>
+      </Card>
+
+      <Card title="Screenshot & Achievement Viewer">
+        <p className="text-sm text-gray-400">
+          Powers the bottom half of the Season Calendar page. Point this at the folder that holds
+          your screenshots and clips, organized with one subfolder per game (e.g.{" "}
+          <code className="text-gray-300">Screenshots/Hollow Knight/shot001.png</code>). Scanned
+          recursively — subfolders within a game's folder are fine too.
+        </p>
+        <div className="mt-4 flex flex-col gap-1">
+          <label className="text-xs font-medium text-gray-400">Screenshots folder</label>
+          <input
+            className="max-w-md rounded-lg bg-gray-900 px-3 py-2 text-sm text-gray-100 ring-1 ring-white/10 focus:outline-none focus:ring-amber-500"
+            placeholder="e.g. D:\Media\Screenshots"
+            value={screenshotsFolderPath}
+            onChange={(e) => setScreenshotsFolderPath(e.target.value)}
+          />
+        </div>
+        <Button onClick={handleSaveScreenshotsPath} className="mt-2">
+          {screenshotsPathSaved ? "Saved!" : "Save Screenshots Folder"}
+        </Button>
       </Card>
     </div>
   );

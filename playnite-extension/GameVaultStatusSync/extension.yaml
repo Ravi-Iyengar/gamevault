@@ -1,0 +1,6 @@
+Id: GameVaultStatusSync_Playnite_Script
+Name: GameVault Status Sync
+Author: GameVault
+Version: 1.0
+Module: main.psm1
+Type: Script

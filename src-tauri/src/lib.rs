@@ -131,6 +131,48 @@ async fn read_text_file(path: String) -> Result<String, String> {
     .map_err(|e| format!("Internal task error: {}", e))?
 }
 
+/// Writes UTF-8 text to a file, creating any missing parent directories
+/// first — the write counterpart to read_text_file, added specifically
+/// for the Playnite status export (see PlayniteExportService.ts), which
+/// needs to write a plain JSON file to a fixed, predictable location a
+/// separate PowerShell script (running inside Playnite, not this app)
+/// can read from afterward. Mirrors write_binary_file's directory-
+/// creation behavior for the same reason: the target directory may not
+/// exist yet on a fresh install.
+#[tauri::command]
+async fn write_text_file(path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory for '{}': {}", path, e))?;
+        }
+        std::fs::write(&path, &content).map_err(|e| format!("Failed to write '{}': {}", path, e))
+    })
+    .await
+    .map_err(|e| format!("Internal task error: {}", e))?
+}
+
+/// Resolves (and creates if missing) a dedicated "exports" subfolder
+/// under the app's own data directory — deliberately separate from
+/// get_app_cache_dir's "cover-art" subfolder above, since that one is
+/// specifically for cached cover art images, not general-purpose
+/// exported files like the Playnite status export.
+#[tauri::command]
+async fn get_app_export_dir(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("Failed to resolve app data directory: {}", e))?;
+        let export_dir = dir.join("exports");
+        std::fs::create_dir_all(&export_dir)
+            .map_err(|e| format!("Failed to create exports directory: {}", e))?;
+        Ok(export_dir.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Internal task error: {}", e))?
+}
+
 /// Recursively lists every file under `root` whose extension (matched
 /// case-insensitively, without the leading dot) is in `extensions` —
 /// used for both ROM folder scanning and, more narrowly, could serve
@@ -183,6 +225,73 @@ fn walk_dir(
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             if extensions_lower.contains(&ext.to_lowercase()) {
                 results.push(path.to_string_lossy().to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One scanned file's path plus its filesystem modified time (Unix
+/// seconds, UTC) — `None` if the OS/filesystem couldn't report one.
+/// Added specifically for the Season Calendar screenshot/video viewer
+/// (see ScreenshotGalleryService.ts): unlike list_files_recursive above
+/// (used for ROM matching, where only the path/filename matters), that
+/// feature needs each file's date to place it on the right month, and
+/// fetching mtimes one file at a time via separate invoke() calls would
+/// mean one IPC round-trip per screenshot — this does it in the same
+/// single filesystem walk instead.
+#[derive(Serialize)]
+struct FileWithMtime {
+    path: String,
+    modified_unix_secs: Option<i64>,
+}
+
+#[tauri::command]
+async fn list_files_recursive_with_mtime(
+    root: String,
+    extensions: Vec<String>,
+    max_depth: u32,
+) -> Result<Vec<FileWithMtime>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let extensions_lower: Vec<String> = extensions.iter().map(|e| e.to_lowercase()).collect();
+        let mut results = Vec::new();
+        walk_dir_with_mtime(
+            std::path::Path::new(&root),
+            &extensions_lower,
+            max_depth,
+            &mut results,
+        )
+        .map_err(|e| format!("Failed to scan '{}': {}", root, e))?;
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("Internal task error: {}", e))?
+}
+
+fn walk_dir_with_mtime(
+    dir: &std::path::Path,
+    extensions_lower: &[String],
+    depth_remaining: u32,
+    results: &mut Vec<FileWithMtime>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            if depth_remaining > 0 {
+                let _ = walk_dir_with_mtime(&path, extensions_lower, depth_remaining - 1, results);
+            }
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if extensions_lower.contains(&ext.to_lowercase()) {
+                let modified_unix_secs = std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64);
+                results.push(FileWithMtime {
+                    path: path.to_string_lossy().to_string(),
+                    modified_unix_secs,
+                });
             }
         }
     }
@@ -255,7 +364,10 @@ pub fn run() {
             write_binary_file,
             read_text_file,
             list_files_recursive,
-            find_steam_path
+            find_steam_path,
+            write_text_file,
+            get_app_export_dir,
+            list_files_recursive_with_mtime
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

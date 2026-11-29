@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getGames, getFavorites, getCurrentlyPlaying, getMostReturnedTo } from "../services/GameService";
+import { getGames, getFavorites, getCurrentlyPlaying, getMostReturnedTo, getRecentlyPlaying } from "../services/GameService";
 import { getRecentCompletions, getHoursThisMonth, getCurrentStreak, RecentCompletion } from "../services/DashboardService";
 import { getHoursByPlatform, getHoursByGenre } from "../services/AnalyticsService";
 import { Game } from "../types/game";
@@ -72,6 +72,7 @@ export default function Dashboard({ onGoToSettings, onSelectGame }: Props) {
   const [favorites, setFavorites] = useState<Game[]>([]);
   const [currentlyPlaying, setCurrentlyPlaying] = useState<Game[]>([]);
   const [mostReturnedTo, setMostReturnedTo] = useState<Game[]>([]);
+  const [recentlyPlaying, setRecentlyPlaying] = useState<Game[]>([]);
   const [recentCompletions, setRecentCompletions] = useState<RecentCompletion[]>([]);
   const [hoursThisMonth, setHoursThisMonth] = useState(0);
   const [streak, setStreak] = useState(0);
@@ -84,17 +85,19 @@ export default function Dashboard({ onGoToSettings, onSelectGame }: Props) {
       getFavorites(),
       getCurrentlyPlaying(),
       getMostReturnedTo(),
+      getRecentlyPlaying(),
       getRecentCompletions(),
       getHoursThisMonth(),
       getCurrentStreak(),
       getHoursByPlatform(),
       getHoursByGenre(),
     ])
-      .then(([games, favs, playing, returned, completions, hours, streakDays, platforms, genres]) => {
+      .then(([games, favs, playing, returned, recent, completions, hours, streakDays, platforms, genres]) => {
         setAllGames(games);
         setFavorites(favs);
         setCurrentlyPlaying(playing);
         setMostReturnedTo(returned);
+        setRecentlyPlaying(recent);
         setRecentCompletions(completions);
         setHoursThisMonth(hours);
         setStreak(streakDays);
@@ -136,6 +139,7 @@ export default function Dashboard({ onGoToSettings, onSelectGame }: Props) {
       <GameRow title="Currently Playing" games={currentlyPlaying} onSelectGame={onSelectGame} emptyText="Nothing marked as currently playing." />
       <GameRow title="Favorites" games={favorites} onSelectGame={onSelectGame} emptyText="No favorites marked yet." />
       <GameRow title="Most Returned To" games={mostReturnedTo} onSelectGame={onSelectGame} emptyText="No replayed games yet." />
+      <GameRow title="Recently Playing" games={recentlyPlaying} onSelectGame={onSelectGame} emptyText="No dated play activity yet." />
 
       <section>
         <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-400">Activity</h2>

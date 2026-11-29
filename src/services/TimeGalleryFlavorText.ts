@@ -491,7 +491,61 @@ function hashString(s: string): number {
   return Math.abs(h);
 }
 
+// Rating-tiered short text, added because the full descriptive templates
+// above all read as roughly equally enthusiastic regardless of how the
+// game was actually rated — a 1-star game and a 9-star game could pull
+// from the same pool and end up sounding the same, which felt off (a
+// poorly-rated game shouldn't get prose that reads like a recommendation).
+// moment.rating is on Backloggd's 0-10 scale (see StarRating.tsx's own
+// doc comment); the thresholds below are specified in 0-5 STAR terms per
+// the original ask, so they're converted (stars = rating / 2) rather than
+// applied directly to the raw 0-10 number:
+//   < 2 stars (rating < 4)          -> a terse, deadpan reaction (emoji-led)
+//   2 to <4 stars (4 <= rating < 8) -> a short letter-grade-style label,
+//                                      scaling up through the band
+//                                      (Meh -> C+ -> B- -> B) so it
+//                                      visibly tracks the actual rating
+//   4+ stars (rating >= 8)          -> falls through to the full
+//                                      tone-template pools below, unchanged
+//   rating == null                  -> no verdict exists yet at all
+const NO_RATING_TEXTS: string[] = ["Critique in progress.", "No verdict yet.", "Jury's still out on this one."];
+
+const POOR_RATING_TEXTS: string[] = [
+  "😬 rough one.",
+  "💀 not it.",
+  "🫠 didn't land.",
+  "😴 hard pass, in hindsight.",
+  "🚩 skip if you haven't.",
+  "🥱 forgettable.",
+];
+
+/** Short letter-grade-style label for the 2–4 star "average" band,
+ * scaling across it in half-star steps so the label itself tracks the
+ * rating rather than reading identical across a 2-star spread. Takes
+ * `stars` (already converted from the raw 0-10 rating), matching the
+ * literal star-count examples from the original request ("Meh" for 2
+ * stars, "C+" for 2.5 stars). */
+function averageBandLabel(stars: number): string {
+  if (stars < 2.5) return "Meh";
+  if (stars < 3.0) return "C+";
+  if (stars < 3.5) return "B-";
+  return "B";
+}
+
 export function getFlavorText(moment: QuarterMoment): string {
+  if (moment.rating == null) {
+    const seed = hashString(`${moment.gameId}-norating`);
+    return NO_RATING_TEXTS[seed % NO_RATING_TEXTS.length];
+  }
+  const stars = moment.rating / 2;
+  if (stars < 2) {
+    const seed = hashString(`${moment.gameId}-poorrating`);
+    return POOR_RATING_TEXTS[seed % POOR_RATING_TEXTS.length];
+  }
+  if (stars < 4) {
+    return averageBandLabel(stars);
+  }
+
   const season = SEASON_BY_QUARTER[moment.quarter];
   // Franchise is now potentially several comma-joined names (a game can
   // genuinely belong to more than one, since the GLIP unification's

@@ -164,11 +164,27 @@ CREATE TABLE IF NOT EXISTS UserGames (
     OwnedStorefrontId INTEGER,
     Notes TEXT,
     IsManuallyEdited INTEGER NOT NULL DEFAULT 0,
+    LastSeenInBackloggdImportAt TEXT,
+    LastSeenInSpreadsheetImportAt TEXT,
     FOREIGN KEY (GameId) REFERENCES Games(Id),
     FOREIGN KEY (OwnedPlatformId) REFERENCES Platforms(Id),
     FOREIGN KEY (OwnedStorefrontId) REFERENCES Storefronts(Id)
 );
 `;
+// LastSeenInBackloggdImportAt / LastSeenInSpreadsheetImportAt: stamped
+// with the current import run's timestamp every time this game is
+// present in a re-imported Backloggd export / spreadsheet, REGARDLESS of
+// IsManuallyEdited (this is presence tracking, not content — orthogonal
+// to the edit-protection mechanism above, and updating it unconditionally
+// is what lets a manually-edited-but-still-present game avoid being
+// mistaken for a deleted one). A game whose stamp is older than the
+// current import run's start time was in a past import but isn't in this
+// one anymore — see findMissingFromBackloggd/findMissingFromSpreadsheet
+// in the respective importers, which is what powers the "these look like
+// they were removed from your source — delete them here too?" review
+// step in Settings. NULL means this game has never come from that
+// source at all (added manually, or only ever seen via the other
+// source), so it's correctly never flagged as "missing" by either check.
 // IsManuallyEdited: same protection mechanism as Games.IsManuallyEdited
 // above, for the same reason — BackloggdJsonImporter's UserGames upsert
 // unconditionally overwrites DateAdded/Liked/IsWishlist/IsBacklog/
@@ -648,10 +664,56 @@ CREATE TABLE IF NOT EXISTS ComfortRatings (
 );
 `;
 
+// SeasonalPicks: the "comfort game calendar" feature — which game(s) the
+// user personally associates with which calendar month (1=January .. 12=
+// December), independent of when it was actually played. This is a
+// standing personal association the user curates by hand (like Favorite/
+// Liked), not derived from playthrough dates — nothing here is inferred
+// from Playthroughs.StartDate/FinishDate.
+//
+// No UNIQUE constraint on Month: the calendar UI supports a season
+// (3-month view) holding either one game spanning multiple month-cells
+// (multiple rows, same GameId, consecutive Month values) or several
+// different games filling out a season (multiple rows, different GameId,
+// same or different Month values) — both are just multiple rows here,
+// distinguished at render time by grouping consecutive same-GameId
+// months into a single spanning card. SortOrder breaks ties when more
+// than one game shares the exact same month (rendering order only, no
+// other meaning).
+export const CREATE_SEASONAL_PICKS_TABLE = `
+CREATE TABLE IF NOT EXISTS SeasonalPicks (
+    Id TEXT PRIMARY KEY,
+    GameId TEXT NOT NULL,
+    Month INTEGER NOT NULL CHECK (Month BETWEEN 1 AND 12),
+    SortOrder INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (GameId) REFERENCES Games(Id)
+);
+`;
+
 export const CREATE_APP_SETTINGS_TABLE = `
 CREATE TABLE IF NOT EXISTS AppSettings (
     Key TEXT PRIMARY KEY,
     Value TEXT
+);
+`;
+
+// Backs the Roadmap page — a deliberately casual "what should I play this
+// week" planner, not a strict deadline tracker. At most 3 games at a time
+// (enforced in RoadmapService, not here — SQLite has no easy "max row
+// count" constraint). Priority is a rank (1 = highest) used to divide up
+// the weekly-hours budget (see RoadmapService's priority-waterfall split);
+// EstimatedHoursOverride is null until the user sets one manually or the
+// app auto-fills from Games.HLTBMainStory / TimeToBeatNormally — see
+// RoadmapService's resolveEstimatedHours for that fallback chain. The
+// weekly-hours budget itself lives in AppSettings (ROADMAP_WEEKLY_HOURS),
+// not here, since it's a single app-wide number, not per-game.
+export const CREATE_ROADMAP_ENTRIES_TABLE = `
+CREATE TABLE IF NOT EXISTS RoadmapEntries (
+    GameId TEXT PRIMARY KEY,
+    Priority INTEGER NOT NULL,
+    EstimatedHoursOverride REAL,
+    AddedAt TEXT NOT NULL,
+    FOREIGN KEY (GameId) REFERENCES Games(Id)
 );
 `;
 
@@ -755,7 +817,9 @@ export const ALL_TABLE_STATEMENTS = [
   CREATE_DETECTED_GAME_OVERRIDES_TABLE,
   CREATE_INSTALLED_GAME_STATUS_TABLE,
   CREATE_COMFORT_RATINGS_TABLE,
+  CREATE_SEASONAL_PICKS_TABLE,
   CREATE_APP_SETTINGS_TABLE,
+  CREATE_ROADMAP_ENTRIES_TABLE,
   CREATE_FEATURES_TABLE,
   CREATE_RECOMMENDATIONS_TABLE,
 ];

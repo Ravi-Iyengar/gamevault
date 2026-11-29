@@ -21,7 +21,7 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/cover-art/*", "$APPDATA/cover-art/**"]
+        "scope": ["$APPDATA/cover-art/*", "$APPDATA/cover-art/**", "**"]
       }
     }
   },

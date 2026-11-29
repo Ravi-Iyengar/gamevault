@@ -77,7 +77,18 @@ export async function getGameStatistics(
           END
         ),
         0
-      ) AS HasFinishedPlaythrough
+      ) AS HasFinishedPlaythrough,
+
+      COALESCE(
+        MAX(
+          CASE
+            WHEN Mastered = 1
+            THEN 1
+            ELSE 0
+          END
+        ),
+        0
+      ) AS HasMasteredPlaythrough
 
     FROM Playthroughs
 

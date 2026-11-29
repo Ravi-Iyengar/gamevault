@@ -15,6 +15,11 @@ export const SETTINGS_KEYS = {
   GLIP_PYTHON_PATH: "glip_python_path",
   STEAM_PATH_OVERRIDE: "steam_path_override",
   ROM_FOLDERS: "rom_folders", // JSON-stringified string[] — see getRomFolders/setRomFolders below
+  THEME_MODE: "theme_mode", // "automatic" | "manual" — see ThemeContext.tsx
+  THEME_MANUAL_KEY: "theme_manual_key", // an AppThemeKey, only read when THEME_MODE = "manual"
+  LAST_REFRESHER_AT: "last_refresher_at", // ISO timestamp — see RefresherService.ts
+  SCREENSHOTS_FOLDER_PATH: "screenshots_folder_path", // see ScreenshotGalleryService.ts
+  ROADMAP_WEEKLY_HOURS: "roadmap_weekly_hours", // see RoadmapService.ts
 } as const;
 
 export async function getSetting(key: string): Promise<string | null> {

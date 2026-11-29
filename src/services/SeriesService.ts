@@ -1,4 +1,4 @@
-import type { DbClient } from "../database/database";
+import { checkpointWal, type DbClient } from "../database/database";
 import { IgdbClient, igdbCoverUrl } from "./IgdbClient";
 
 /**
@@ -248,6 +248,86 @@ export async function getSeriesList(db: DbClient): Promise<SeriesSummary[]> {
   });
 }
 
+export interface SeriesRanking {
+  collectionId: number;
+  name: string;
+  avgRating: number; // plain average of rated, owned games in this series (0-10 scale, matching Playthroughs.Rating)
+  adjustedScore: number; // avgRating + the multi-entry modifier below — this is what the list is actually sorted by
+  gamesRated: number; // how many owned games in this series have at least one rating (the average's sample size)
+  ownedCount: number;
+  totalCount: number; // 0 if the full IGDB catalog has never been fetched for this series
+}
+
+/**
+ * "Which series do I actually rate highest, once a lucky one-off 10/10
+ * isn't automatically beating a series I've played eight entries of and
+ * loved almost all of them?" — ranks every series with at least one
+ * rated, owned game by average rating, then applies a small modifier
+ * that rewards series with more played entries, so a "mid but I keep
+ * coming back to it" series (the user's own example: FC/FIFA) can
+ * out-rank a single very-high-rated one-off without swamping it
+ * entirely.
+ *
+ * Modifier: +0.15 per rated game beyond the first, capped at 4 extra
+ * games (+0.6 max) on the same 0-10 scale ratings already use — enough
+ * to visibly reward a long-running series without a low-rated 10-entry
+ * series ever out-scoring a genuinely great single game. Tuned to be
+ * "not by too much" per the request; there's no UI to adjust the
+ * weighting yet, so if this cap/step ever needs retuning it's these two
+ * numbers (MULTI_ENTRY_BONUS_PER_GAME / MULTI_ENTRY_BONUS_CAP) below.
+ */
+const MULTI_ENTRY_BONUS_PER_GAME = 0.15;
+const MULTI_ENTRY_BONUS_CAP = 0.6;
+
+export async function getSeriesRankings(db: DbClient): Promise<SeriesRanking[]> {
+  const rows = await db.select<{
+    CollectionId: number;
+    CollectionName: string;
+    GameId: string;
+    Rating: number | null;
+  }>(`
+    SELECT gc.CollectionId AS CollectionId, c.Name AS CollectionName, g.Id AS GameId, bestRating.Rating AS Rating
+    FROM GameCollections gc
+    JOIN Collections c ON c.Id = gc.CollectionId
+    JOIN Games g ON g.Id = gc.GameId
+    LEFT JOIN (
+      SELECT GameId, MAX(Rating) AS Rating FROM Playthroughs WHERE Rating IS NOT NULL GROUP BY GameId
+    ) bestRating ON bestRating.GameId = g.Id
+  `);
+
+  const catalogCounts = await db.select<{ CollectionId: number; TotalCount: number }>(`
+    SELECT CollectionId, COUNT(*) AS TotalCount FROM SeriesCatalogGames GROUP BY CollectionId
+  `);
+  const totalByCollection = new Map(catalogCounts.map((r) => [r.CollectionId, r.TotalCount]));
+
+  const byCollection = new Map<number, { name: string; ratings: number[]; ownedGameIds: Set<string> }>();
+  for (const row of rows) {
+    const entry = byCollection.get(row.CollectionId) ?? { name: row.CollectionName, ratings: [], ownedGameIds: new Set<string>() };
+    entry.ownedGameIds.add(row.GameId);
+    if (row.Rating != null) entry.ratings.push(row.Rating);
+    byCollection.set(row.CollectionId, entry);
+  }
+
+  const rankings: SeriesRanking[] = [];
+  for (const [collectionId, entry] of byCollection) {
+    if (entry.ratings.length === 0) continue; // nothing to rank this series by
+    const avgRating = entry.ratings.reduce((sum, r) => sum + r, 0) / entry.ratings.length;
+    const bonus = Math.min((entry.ratings.length - 1) * MULTI_ENTRY_BONUS_PER_GAME, MULTI_ENTRY_BONUS_CAP);
+    rankings.push({
+      collectionId,
+      name: entry.name,
+      avgRating,
+      adjustedScore: avgRating + bonus,
+      gamesRated: entry.ratings.length,
+      ownedCount: entry.ownedGameIds.size,
+      totalCount: totalByCollection.get(collectionId) ?? 0,
+    });
+  }
+
+  rankings.sort((a, b) => b.adjustedScore - a.adjustedScore);
+  return rankings;
+}
+
 /**
  * Fetches a series' full member list from IGDB (via the collection's
  * own `games` relation) and caches it into SeriesCatalogGames — a
@@ -296,6 +376,11 @@ export async function refreshSeriesCatalog(
     new Date().toISOString(),
     collectionId,
   ]);
+
+  // See checkpointWal's doc comment — flushes this refresh out of the
+  // WAL and into the main .db file right away, addressing the reported
+  // "refresh catalogues doesn't stay between launches" symptom.
+  await checkpointWal(db);
 
   return members.length;
 }

@@ -3,10 +3,12 @@ import { getDatabase } from "../database/database";
 import {
   getSeriesList,
   getSeriesCompletion,
+  getSeriesRankings,
   refreshSeriesCatalog,
   setSeriesOverride,
   SeriesSummary,
   SeriesSlot,
+  SeriesRanking,
 } from "../services/SeriesService";
 import { getIgdbCredentials } from "../services/SettingsService";
 import { IgdbClient } from "../services/IgdbClient";
@@ -86,9 +88,33 @@ export default function SeriesCompletion({ onSelectGame }: Props) {
   const [sizeTab, setSizeTab] = useState<SizeBucket>("all");
   const [catalogSearch, setCatalogSearch] = useState("");
 
+  const [view, setView] = useState<"completion" | "rankings">("completion");
+  const [rankings, setRankings] = useState<SeriesRanking[]>([]);
+  const [rankingsLoading, setRankingsLoading] = useState(false);
+  const [rankingsError, setRankingsError] = useState<string | null>(null);
+  const [rankingsLoaded, setRankingsLoaded] = useState(false);
+
   useEffect(() => {
     loadSeries();
   }, []);
+
+  // Loaded lazily, only the first time the Rankings tab is actually
+  // opened — it needs its own set of queries across every series, not
+  // just the one on-screen, so there's no reason to run it up front on
+  // every visit to Series Completion.
+  useEffect(() => {
+    if (view !== "rankings" || rankingsLoaded) return;
+    setRankingsLoading(true);
+    setRankingsError(null);
+    getDatabase()
+      .then((db) => getSeriesRankings(db))
+      .then((r) => {
+        setRankings(r);
+        setRankingsLoaded(true);
+      })
+      .catch((e) => setRankingsError(String(e)))
+      .finally(() => setRankingsLoading(false));
+  }, [view, rankingsLoaded]);
 
   async function loadSeries() {
     setLoading(true);
@@ -164,6 +190,7 @@ export default function SeriesCompletion({ onSelectGame }: Props) {
       const refreshed = await getSeriesList(db);
       refreshed.sort((a, b) => percentPlayed(b) - percentPlayed(a));
       setSeries(refreshed);
+      setRankingsLoaded(false); // catalog totals changed — Rankings' totalCount would be stale otherwise
 
       if (skipped > 0) {
         setRefreshError(
@@ -257,6 +284,69 @@ export default function SeriesCompletion({ onSelectGame }: Props) {
         percentage played (most complete first).
       </p>
 
+      <div className="mt-4 flex gap-2 border-b border-white/10 pb-2">
+        <button
+          onClick={() => setView("completion")}
+          className={
+            "rounded-lg px-4 py-2 text-sm font-medium transition " +
+            (view === "completion" ? "bg-amber-500 text-gray-950" : "text-gray-400 hover:bg-gray-800 hover:text-gray-200")
+          }
+        >
+          Completion
+        </button>
+        <button
+          onClick={() => setView("rankings")}
+          className={
+            "rounded-lg px-4 py-2 text-sm font-medium transition " +
+            (view === "rankings" ? "bg-amber-500 text-gray-950" : "text-gray-400 hover:bg-gray-800 hover:text-gray-200")
+          }
+        >
+          Rankings
+        </button>
+      </div>
+
+      {view === "rankings" && (
+        <div className="mt-6">
+          <p className="max-w-2xl text-sm text-gray-400">
+            Every series with at least one rated game, ranked by average rating — with a small
+            bonus for series you've rated multiple entries of, so a series you keep coming back to
+            isn't automatically buried under a single higher-rated one-off.
+          </p>
+
+          {rankingsLoading && <p className="mt-4 text-sm text-gray-500">Loading...</p>}
+          {rankingsError && <p className="mt-4 text-sm text-red-400">Failed to load rankings: {rankingsError}</p>}
+
+          {!rankingsLoading && !rankingsError && rankings.length === 0 && (
+            <p className="mt-4 text-sm text-gray-500">
+              Nothing to rank yet — rate at least one owned game in a series to see it here.
+            </p>
+          )}
+
+          {!rankingsLoading && rankings.length > 0 && (
+            <div className="mt-4 flex flex-col gap-1.5">
+              {rankings.map((r, i) => (
+                <div
+                  key={r.collectionId}
+                  className="flex items-center gap-3 rounded-lg bg-gray-800/60 px-4 py-2.5 ring-1 ring-white/10"
+                >
+                  <span className="w-6 flex-shrink-0 text-right text-sm text-gray-500">{i + 1}</span>
+                  <span className="flex-1 truncate text-sm font-medium text-gray-200">{r.name}</span>
+                  <span className="flex-shrink-0 text-xs text-gray-500">
+                    {r.ownedCount}
+                    {r.totalCount > 0 ? `/${r.totalCount}` : ""} owned · {r.gamesRated} rated
+                  </span>
+                  <span className="flex-shrink-0 text-sm font-semibold text-amber-400" title={`Average rating: ${r.avgRating.toFixed(1)}`}>
+                    {r.adjustedScore.toFixed(1)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {view === "completion" && (
+      <>
       <div className="mt-6 flex flex-wrap gap-2 border-b border-red-900/40 pb-2">
         {SIZE_TABS.map((tab) => (
           <button
@@ -405,6 +495,8 @@ export default function SeriesCompletion({ onSelectGame }: Props) {
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

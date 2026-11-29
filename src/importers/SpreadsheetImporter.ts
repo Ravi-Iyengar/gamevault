@@ -292,7 +292,7 @@ export function matchSpreadsheetRows(
  * REPLACED each import rather than appended to, fixing the same
  * duplication problem for those two fields as well.
  */
-export async function applySpreadsheetMatch(db: DbClient, gameId: string, row: SpreadsheetRow): Promise<void> {
+export async function applySpreadsheetMatch(db: DbClient, gameId: string, row: SpreadsheetRow, seenAt: string): Promise<void> {
   if (row.hltb != null) {
     await db.execute(`UPDATE Games SET HLTBMainStory = ? WHERE Id = ?`, [row.hltb, gameId]);
   }
@@ -325,4 +325,45 @@ export async function applySpreadsheetMatch(db: DbClient, gameId: string, row: S
   if (noteParts.length > 0) {
     await db.execute(`UPDATE UserGames SET Notes = ? WHERE GameId = ?`, [noteParts.join(" | "), gameId]);
   }
+
+  // Presence stamp, same reasoning as BackloggdJsonImporter's equivalent
+  // — records "this game had a row in your spreadsheet just now,"
+  // independent of whether any of the UPDATEs above actually ran (a row
+  // with every column blank still counts as "the game is still in your
+  // sheet"). Powers findMissingFromSpreadsheet below.
+  await db.execute(`UPDATE UserGames SET LastSeenInSpreadsheetImportAt = ? WHERE GameId = ?`, [seenAt, gameId]);
+}
+
+/**
+ * Games whose UserGames.LastSeenInSpreadsheetImportAt is older than
+ * `seenBefore` — present in some earlier spreadsheet import but not
+ * stamped by this one, the signature of a row you removed from the
+ * sheet. Only counts rows that were actually applied via
+ * applySpreadsheetMatch (a confident auto-match, or one you confirmed
+ * through the review queue) — a merely-suggested low-confidence match
+ * that you haven't confirmed yet was never stamped as "seen," so it
+ * can't make an unrelated game look newly-missing. Call this only after
+ * the review queue for the current import is empty (or at least after
+ * every row you intend to confirm has been); anything still sitting in
+ * the queue hasn't had its chance to keep its game's stamp current yet.
+ */
+export async function findMissingFromSpreadsheet(db: DbClient, seenBefore: string): Promise<MissingSpreadsheetGame[]> {
+  const rows = await db.select<{ GameId: string; Title: string; CoverArtUrl: string | null }>(
+    `
+    SELECT ug.GameId AS GameId, g.Title AS Title, g.CoverArtUrl AS CoverArtUrl
+    FROM UserGames ug
+    JOIN Games g ON g.Id = ug.GameId
+    WHERE ug.LastSeenInSpreadsheetImportAt IS NOT NULL
+      AND ug.LastSeenInSpreadsheetImportAt < ?
+    ORDER BY g.Title
+    `,
+    [seenBefore]
+  );
+  return rows.map((r) => ({ gameId: r.GameId, title: r.Title, coverArtUrl: r.CoverArtUrl }));
+}
+
+export interface MissingSpreadsheetGame {
+  gameId: string;
+  title: string;
+  coverArtUrl: string | null;
 }

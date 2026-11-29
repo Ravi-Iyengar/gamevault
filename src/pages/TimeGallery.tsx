@@ -188,7 +188,7 @@ export default function TimeGallery({ onSelectGame }: Props) {
               <h2 className="text-lg font-semibold text-white">
                 {group.label} {activeYear.year}
               </h2>
-              <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+              <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
                 {group.moments.map((m) => (
                   <TimeGalleryCard
                     key={`${m.gameId}-${m.year}-${m.quarter}`}

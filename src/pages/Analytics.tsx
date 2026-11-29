@@ -7,11 +7,13 @@ import {
   getHoursByGenre, getFranchisePreferences, getHoursByPlatform, getRatingDistribution,
   getCompletionMetrics, getGenreHoursByYear, getCompletionsByYear, getDeveloperPreferences,
   getHoursByTheme, getAverageRatingByReleaseYear, getWeekdayActivity, getMostReplayedGames,
-  getGamesByOwnedPlatform, getGamesByOwnedStorefront,
+  getGamesByOwnedPlatform, getGamesByOwnedStorefront, getClassics,
   GenreHours, FranchiseStats, PlatformStats, RatingBucket, CompletionMetrics,
   GenreYearHours, CompletionsByYear, DeveloperStats, ThemeStats, RatingTrendPoint,
-  WeekdayActivity, MostReplayedGame, OwnershipDistribution,
+  WeekdayActivity, MostReplayedGame, OwnershipDistribution, ClassicMoment,
 } from "../services/AnalyticsService";
+import CoverArt from "../components/CoverArt";
+import { Game } from "../types/game";
 
 const COLORS = ["#dc2626", "#22d3ee", "#f59e0b", "#ef4444", "#10b981", "#a855f7", "#ec4899", "#84cc16"];
 
@@ -77,7 +79,7 @@ function pivotByYear<T extends { year: number; hours: number }>(
   return { rows: pivoted, keys: topKeys };
 }
 
-type Tab = "overview" | "genres" | "franchises" | "platforms" | "trends";
+type Tab = "overview" | "genres" | "franchises" | "platforms" | "trends" | "classics";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -85,12 +87,21 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "franchises", label: "Franchises & Developers" },
   { key: "platforms", label: "Platforms & Ownership" },
   { key: "trends", label: "Time & Trends" },
+  { key: "classics", label: "Your Classics" },
 ];
 
-export default function Analytics() {
+interface Props {
+  onSelectGame?: (game: Game) => void;
+}
+
+export default function Analytics({ onSelectGame }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [classics, setClassics] = useState<ClassicMoment[]>([]);
+  const [classicsLoading, setClassicsLoading] = useState(false);
+  const [classicsError, setClassicsError] = useState<string | null>(null);
+  const [classicsLoaded, setClassicsLoaded] = useState(false);
 
   const [genreHours, setGenreHours] = useState<GenreHours[]>([]);
   const [franchises, setFranchises] = useState<FranchiseStats[]>([]);
@@ -146,6 +157,22 @@ export default function Analytics() {
         setLoading(false);
       });
   }, []);
+
+  // Lazy-loaded, like Series Completion's Rankings tab — its own query
+  // across every playthrough, not needed unless this specific tab is
+  // actually opened.
+  useEffect(() => {
+    if (tab !== "classics" || classicsLoaded) return;
+    setClassicsLoading(true);
+    setClassicsError(null);
+    getClassics()
+      .then((c) => {
+        setClassics(c);
+        setClassicsLoaded(true);
+      })
+      .catch((e) => setClassicsError(String(e)))
+      .finally(() => setClassicsLoading(false));
+  }, [tab, classicsLoaded]);
 
   if (loading) return <p className="text-gray-400">Loading...</p>;
   if (error) return <p className="text-red-400">Failed to load analytics: {error}</p>;
@@ -442,6 +469,69 @@ export default function Analytics() {
               </BarChart>
             </ResponsiveContainer>
           </ChartCard>
+        </div>
+      )}
+
+      {tab === "classics" && (
+        <div>
+          <p className="max-w-2xl text-sm text-gray-400">
+            The games that actually mattered — rated 8.5+ out of 10, or 175+ hours played, placed
+            on a timeline by when you finished them (or started them, if never finished).
+          </p>
+
+          {classicsLoading && <p className="mt-4 text-sm text-gray-500">Loading...</p>}
+          {classicsError && <p className="mt-4 text-sm text-red-400">Failed to load: {classicsError}</p>}
+
+          {!classicsLoading && !classicsError && classics.length === 0 && (
+            <p className="mt-4 text-sm text-gray-500">
+              Nothing qualifies yet — rate a game 8.5+ or log 175+ hours on one, with a start or
+              finish date on record, to see it here.
+            </p>
+          )}
+
+          {!classicsLoading && classics.length > 0 && (
+            <div className="mt-6 overflow-x-auto pb-4">
+              {/* min-w ensures the row is always at least as wide as it needs
+                  to lay every marker out with breathing room, so the
+                  horizontal scrollbar (global auto-hide style) only shows up
+                  when there's genuinely more than fits — never a
+                  half-cut-off card at the right edge. */}
+              <div className="relative flex items-end gap-8 px-2" style={{ minWidth: `${classics.length * 108 + 32}px` }}>
+                <div className="absolute bottom-8 left-0 right-0 h-px bg-white/10" />
+                {classics.map((c) => (
+                  <button
+                    key={c.gameId}
+                    onClick={() => onSelectGame?.({ id: c.gameId, title: c.title })}
+                    className="group flex w-24 flex-shrink-0 flex-col items-center gap-1.5 text-center"
+                    title={`${c.title} — ${c.rating != null ? `${c.rating.toFixed(1)}/10` : "unrated"}, ${c.totalHours.toFixed(0)}h`}
+                  >
+                    <span className="text-[11px] text-gray-500">{new Date(c.date).getFullYear()}</span>
+                    <div className="h-20 w-16 overflow-hidden rounded-md bg-gray-800 ring-2 ring-gray-700 transition group-hover:ring-amber-500">
+                      {c.coverArtUrl ? (
+                        <CoverArt
+                          gameId={c.gameId}
+                          url={c.coverArtUrl}
+                          alt={c.title}
+                          loading="lazy"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center p-1 text-center text-[9px] text-gray-500">
+                          {c.title}
+                        </div>
+                      )}
+                    </div>
+                    {/* The dot on the timeline itself */}
+                    <div className="h-2 w-2 rounded-full bg-amber-500 ring-4 ring-gray-950" />
+                    <p className="w-full truncate text-[11px] font-medium text-gray-300">{c.title}</p>
+                    <p className="text-[10px] text-amber-400">
+                      {c.rating != null ? `${c.rating.toFixed(1)}/10` : `${c.totalHours.toFixed(0)}h`}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
