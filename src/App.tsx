@@ -16,6 +16,7 @@ import Recommendations from "./pages/Recommendations";
 import Hardware from "./pages/Hardware";
 import SeasonCalendar from "./pages/SeasonCalendar";
 import Roadmap from "./pages/Roadmap";
+import CantPick from "./pages/CantPick";
 
 import { initializeDatabase, getDatabase } from "./database/database";
 import { Game } from "./types/game";
@@ -32,7 +33,8 @@ type Page =
   | "recommendations"
   | "hardware"
   | "seasons"
-  | "roadmap";
+  | "roadmap"
+  | "cantpick";
 
 /**
  * Split from App so useTheme() (which needs to be inside ThemeProvider)
@@ -148,6 +150,9 @@ function AppShell() {
       case "roadmap":
         return <Roadmap onSelectGame={handleSelectGame} />;
 
+      case "cantpick":
+        return <CantPick onSelectGame={handleSelectGame} />;
+
       case "settings":
         return <Settings />;
 
@@ -215,6 +220,7 @@ function AppShell() {
         <nav className="mt-6 flex flex-col gap-1">
           {(
             [
+              ["cantpick", "Can't pick?"],
               ["dashboard", "Dashboard"],
               ["library", "Library"],
               ["game", "Game Detail"],

@@ -20,6 +20,7 @@ export const SETTINGS_KEYS = {
   LAST_REFRESHER_AT: "last_refresher_at", // ISO timestamp — see RefresherService.ts
   SCREENSHOTS_FOLDER_PATH: "screenshots_folder_path", // see ScreenshotGalleryService.ts
   ROADMAP_WEEKLY_HOURS: "roadmap_weekly_hours", // see RoadmapService.ts
+  DEVICE_PICKER_CONFIG: "device_picker_config", // JSON DevicePickerConfig — see DevicePickerService.ts
 } as const;
 
 export async function getSetting(key: string): Promise<string | null> {
